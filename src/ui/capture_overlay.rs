@@ -4,6 +4,7 @@ use crate::core::annotation::{
 };
 use crate::core::config::AppConfig;
 use crate::core::state::{CaptureSession, TextDraft};
+use crate::ui::icons::{Icon, icon_button, icon_button_enabled, icon_text_button};
 use egui::{
     Align2, Color32, ColorImage, CornerRadius, CursorIcon, FontId, Frame, Key, Margin, Painter,
     Pos2, Rect, Sense, Shape, Stroke, TextureHandle, TextureOptions, Vec2, ViewportBuilder,
@@ -330,7 +331,10 @@ pub fn render_capture_overlay(
                 if primary_released && let Some(OverlayDragMode::CreatingSelection { anchor }) = overlay_ui.drag_mode.take() {
                     let cur = hover_pos.map(to_pixel).unwrap_or(anchor);
                     if cur.distance_to(anchor) <= 3.0 {
-                        if let Some(win_idx) = session.hovered_window
+                        // 注意：按下时 drag_mode 已置为 CreatingSelection，本帧上方悬停探测
+                        // 会因此跳过，不能用 session.hovered_window 判断，需按松开位置重新命中。
+                        if session.window_detect_enabled
+                            && let Some(win_idx) = session.windows.iter().position(|w| w.rect.contains(cur))
                             && let Some(win) = session.windows.get(win_idx)
                         {
                             session.selection = Some(win.rect);
@@ -791,7 +795,7 @@ fn render_floating_toolbar(
     sel_screen: Rect,
     session: &mut CaptureSession,
 ) -> Option<OverlayAction> {
-    let tb_w = 760.0_f32.min(screen_rect.width() - 16.0);
+    let tb_w = 800.0_f32.min(screen_rect.width() - 16.0);
     let tb_h = if session.watermark.enabled { 104.0 } else { 76.0 };
 
     let preferred_x = sel_screen.min.x.clamp(
@@ -819,22 +823,23 @@ fn render_floating_toolbar(
                 .inner_margin(Margin::symmetric(10, 6))
                 .show(ui, |ui| {
                     ui.vertical(|ui| {
-                        // 第一行：标注工具 + 撤销重做 + 输出操作
+                        // 第一行：标注工具 + 撤销重做 + 输出操作（统一矢量图标）
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            let btn = 28.0_f32;
                             let tools = [
-                                (AnnotationTool::Select, "选择(V)"),
-                                (AnnotationTool::Rect, "矩形(R)"),
-                                (AnnotationTool::Ellipse, "椭圆(O)"),
-                                (AnnotationTool::Arrow, "箭头(A)"),
-                                (AnnotationTool::Brush, "画笔(B)"),
-                                (AnnotationTool::Highlighter, "荧光(H)"),
-                                (AnnotationTool::Text, "文字(T)"),
-                                (AnnotationTool::Mosaic, "马赛克(M)"),
+                                (AnnotationTool::Select, Icon::ToolSelect, "选择 (V)"),
+                                (AnnotationTool::Rect, Icon::ToolRect, "矩形 (R)"),
+                                (AnnotationTool::Ellipse, Icon::ToolEllipse, "椭圆 (O)"),
+                                (AnnotationTool::Arrow, Icon::ToolArrow, "箭头 (A)"),
+                                (AnnotationTool::Brush, Icon::ToolBrush, "画笔 (B)"),
+                                (AnnotationTool::Highlighter, Icon::ToolHighlighter, "荧光笔 (H)"),
+                                (AnnotationTool::Text, Icon::ToolText, "文字 (T)"),
+                                (AnnotationTool::Mosaic, Icon::ToolMosaic, "马赛克 (M)"),
                             ];
-                            for (tool, label) in tools {
+                            for (tool, icon, tip) in tools {
                                 let selected = session.active_tool == tool;
-                                if ui.selectable_label(selected, label).clicked() {
+                                if icon_button_enabled(ui, icon, tip, selected, true, btn).clicked() {
                                     if session.text_draft.is_some() {
                                         commit_text_draft(session);
                                     }
@@ -844,99 +849,120 @@ fn render_floating_toolbar(
 
                             ui.separator();
 
-                            if ui
-                                .add_enabled(
-                                    session.annotations.undo_count() > 0,
-                                    egui::Button::new("↶撤销"),
-                                )
-                                .on_hover_text("Ctrl+Z")
-                                .clicked()
+                            if icon_button_enabled(
+                                ui,
+                                Icon::Undo,
+                                "撤销 (Ctrl+Z)",
+                                false,
+                                session.annotations.undo_count() > 0,
+                                btn,
+                            )
+                            .clicked()
                             {
                                 session.annotations.undo();
                             }
-                            if ui
-                                .add_enabled(
-                                    session.annotations.redo_count() > 0,
-                                    egui::Button::new("↷重做"),
-                                )
-                                .on_hover_text("Ctrl+Y")
-                                .clicked()
+                            if icon_button_enabled(
+                                ui,
+                                Icon::Redo,
+                                "重做 (Ctrl+Y)",
+                                false,
+                                session.annotations.redo_count() > 0,
+                                btn,
+                            )
+                            .clicked()
                             {
                                 session.annotations.redo();
                             }
-                            if ui
-                                .add_enabled(
-                                    session.annotations.selected_id.is_some(),
-                                    egui::Button::new("🗑"),
-                                )
-                                .on_hover_text("删除选中标注 (Delete)")
-                                .clicked()
+                            if icon_button_enabled(
+                                ui,
+                                Icon::Trash,
+                                "删除选中标注 (Delete)",
+                                false,
+                                session.annotations.selected_id.is_some(),
+                                btn,
+                            )
+                            .clicked()
                             {
                                 session.annotations.delete_selected();
                             }
-                            if session.annotations.selected_id.is_some() {
-                                if ui.button("↑").on_hover_text("上移图层").clicked() {
-                                    session.annotations.bring_selected_forward();
-                                }
-                                if ui.button("↓").on_hover_text("下移图层").clicked() {
-                                    session.annotations.send_selected_backward();
-                                }
+                            if icon_button_enabled(
+                                ui,
+                                Icon::MoveUp,
+                                "上移图层",
+                                false,
+                                session.annotations.selected_id.is_some(),
+                                btn,
+                            )
+                            .clicked()
+                            {
+                                session.annotations.bring_selected_forward();
+                            }
+                            if icon_button_enabled(
+                                ui,
+                                Icon::MoveDown,
+                                "下移图层",
+                                false,
+                                session.annotations.selected_id.is_some(),
+                                btn,
+                            )
+                            .clicked()
+                            {
+                                session.annotations.send_selected_backward();
                             }
 
                             ui.separator();
 
-                            if ui
-                                .selectable_label(session.watermark.enabled, "💧水印")
-                                .on_hover_text("开启/关闭导出水印")
-                                .clicked()
+                            if icon_button(
+                                ui,
+                                Icon::Watermark,
+                                "水印开关",
+                                session.watermark.enabled,
+                            )
+                            .clicked()
                             {
                                 session.watermark.enabled = !session.watermark.enabled;
                             }
-                            if ui.button("🔤OCR").on_hover_text("本地识别选区文字").clicked() {
+                            if icon_button(ui, Icon::Ocr, "本地 OCR 文字识别", false).clicked() {
                                 commit_text_draft(session);
                                 action = Some(OverlayAction::RunOcr);
                             }
-                            if ui
-                                .button("📜长图")
-                                .on_hover_text("以当前选区执行自动滚动长截图 (S)")
-                                .clicked()
-                            {
+                            if icon_button(ui, Icon::Scroll, "滚动长截图 (S)", false).clicked() {
                                 commit_text_draft(session);
                                 action = Some(OverlayAction::StartScrollCapture);
                             }
-                            if ui.button("📌贴图").on_hover_text("置顶贴图 (P)").clicked() {
+                            if icon_button(ui, Icon::Pin, "置顶贴图 (P)", false).clicked() {
                                 commit_text_draft(session);
                                 action = Some(OverlayAction::PinSelection);
                             }
-                            if ui
-                                .button("🔴录制")
-                                .on_hover_text("录制当前选区/窗口（MP4 或 GIF）")
-                                .clicked()
+                            if icon_button(
+                                ui,
+                                Icon::Record,
+                                "录制当前选区/窗口（MP4 或 GIF）",
+                                false,
+                            )
+                            .clicked()
                             {
                                 commit_text_draft(session);
                                 action = Some(OverlayAction::RecordSelection);
                             }
-                            if ui.button("💾保存").on_hover_text("另存为 (Ctrl+S)").clicked() {
+                            if icon_button(ui, Icon::Save, "另存为 (Ctrl+S)", false).clicked() {
                                 commit_text_draft(session);
                                 action = Some(OverlayAction::SaveQuickOrDialog { quick: false });
                             }
-                            if ui.button("⚡快存").on_hover_text("按默认规则快速保存").clicked() {
+                            if icon_button(ui, Icon::QuickSave, "按默认规则快速保存", false)
+                                .clicked()
+                            {
                                 commit_text_draft(session);
                                 action = Some(OverlayAction::SaveQuickOrDialog { quick: true });
                             }
-                            let copy_btn = ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new("✓ 复制").color(Color32::WHITE),
-                                    )
-                                    .fill(Color32::from_rgb(37, 99, 235)),
-                                )
-                                .on_hover_text("复制到剪贴板 (Ctrl+C / Enter)");
-                            if copy_btn.clicked() {
+                            if icon_text_button(ui, Icon::Copy, "复制", true)
+                                .on_hover_text("复制到剪贴板 (Ctrl+C / Enter)")
+                                .clicked()
+                            {
                                 commit_text_draft(session);
                                 action = Some(OverlayAction::CopyToClipboard);
                             }
-                            if ui.button("✕").on_hover_text("取消退出 (Esc)").clicked() {
+                            if icon_button(ui, Icon::Close, "取消退出 (Esc)", false).clicked() {
                                 action = Some(OverlayAction::Cancel);
                             }
                         });

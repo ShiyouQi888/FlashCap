@@ -102,6 +102,8 @@ pub enum AppCommand {
     /// v1.2：直接录制当前光标所在显示器
     RecordCurrentMonitor,
     PinFromClipboard,
+    /// 从剪贴板粘贴图像并进入标注编辑器
+    PasteToEditor,
     ToggleDock,
     OpenSettings,
     OpenHistory,

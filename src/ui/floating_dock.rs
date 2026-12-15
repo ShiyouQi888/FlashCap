@@ -1,10 +1,12 @@
 use crate::core::config::AppConfig;
 use crate::core::state::{AppCommand, CaptureMode};
-use egui::{Color32, CornerRadius, Frame, Margin, Stroke, Vec2, ViewportCommand};
+use crate::ui::icons::{Icon, draw_icon, icon_button, icon_text_button, primary_icon_button};
+use crate::ui::theme;
+use egui::{Rect, Sense, Vec2, ViewportCommand};
 use std::sync::mpsc::Sender;
 
-pub const DOCK_EXPANDED_SIZE: [f32; 2] = [502.0, 44.0];
-pub const DOCK_COLLAPSED_SIZE: [f32; 2] = [132.0, 40.0];
+pub const DOCK_EXPANDED_SIZE: [f32; 2] = [446.0, 44.0];
+pub const DOCK_COLLAPSED_SIZE: [f32; 2] = [128.0, 40.0];
 
 pub fn render_floating_dock(
     ui: &mut egui::Ui,
@@ -29,136 +31,104 @@ pub fn render_floating_dock(
     ctx.send_viewport_cmd(ViewportCommand::InnerSize(target_size));
 
     let alpha = (config.ui.dock_opacity.clamp(0.35, 1.0) * 245.0) as u8;
-    let frame = Frame::NONE
-        .fill(Color32::from_rgba_unmultiplied(24, 26, 32, alpha))
-        .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(82, 90, 110, 220)))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::symmetric(8, 6));
+    let frame = theme::overlay_frame(alpha, theme::BORDER)
+        .corner_radius(egui::CornerRadius::same(12))
+        .inner_margin(egui::Margin::symmetric(8, 6));
 
     egui::CentralPanel::default().frame(frame).show(ui, |ui| {
         ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.spacing_mut().item_spacing.x = 3.0;
 
-            // 拖拽手柄区域
-            let drag_lbl = ui
-                .add(
-                    egui::Label::new(
-                        egui::RichText::new("⋮⋮")
-                            .color(Color32::from_rgb(130, 140, 160))
-                            .size(14.0),
-                    )
-                    .sense(egui::Sense::drag()),
-                )
-                .on_hover_text("拖拽移动小窗口");
-            if drag_lbl.drag_started() {
+            // 拖拽手柄
+            let (grip_rect, grip_resp) =
+                ui.allocate_exact_size(Vec2::new(18.0, 30.0), Sense::drag());
+            draw_icon(
+                ui.painter(),
+                Rect::from_center_size(grip_rect.center(), Vec2::splat(18.0)),
+                Icon::Grip,
+                theme::TEXT_FAINT,
+                1.4,
+            );
+            let grip_resp = grip_resp.on_hover_text("拖拽移动小窗口");
+            if grip_resp.drag_started() {
                 ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
             }
 
             if config.ui.dock_collapsed {
-                let cap_btn = ui
-                    .add(
-                        egui::Button::new(egui::RichText::new("⚡").size(15.0))
-                            .fill(Color32::from_rgb(37, 99, 235)),
-                    )
-                    .on_hover_text("快速区域/窗口截图");
-                if cap_btn.clicked() {
+                if primary_icon_button(ui, Icon::Capture, "快速区域/窗口截图").clicked() {
                     let _ = cmd_tx.send(AppCommand::TriggerCapture(CaptureMode::RegionOrWindow));
                 }
-
-                if ui
-                    .add(egui::Button::new(egui::RichText::new("🔴").size(14.0)))
-                    .on_hover_text("屏幕录制")
-                    .clicked()
-                {
+                if icon_button(ui, Icon::Record, "屏幕录制", false).clicked() {
                     let _ = cmd_tx.send(AppCommand::StartRecording);
                 }
-
-                if ui
-                    .button("»")
-                    .on_hover_text("展开 FlashCap 工具条")
-                    .clicked()
-                {
+                if icon_button(ui, Icon::Expand, "展开 FlashCap 工具条", false).clicked() {
                     config.ui.dock_collapsed = false;
                     let _ = config.save();
                 }
             } else {
-                let cap_btn = ui
-                    .add(
-                        egui::Button::new(
-                            egui::RichText::new("⚡ 截图")
-                                .color(Color32::WHITE)
-                                .size(13.0),
-                        )
-                        .fill(Color32::from_rgb(37, 99, 235)),
-                    )
-                    .on_hover_text(format!(
-                        "区域/窗口截图 ({})",
-                        config.hotkeys.region_capture
-                    ));
-                if cap_btn.clicked() {
+                if icon_text_button(
+                    ui,
+                    Icon::Capture,
+                    &format!("截图 {}", config.hotkeys.region_capture),
+                    true,
+                )
+                .clicked()
+                {
                     let _ = cmd_tx.send(AppCommand::TriggerCapture(CaptureMode::RegionOrWindow));
                 }
-
-                if ui
-                    .button("全屏")
-                    .on_hover_text(format!("全屏截图 ({})", config.hotkeys.fullscreen_capture))
-                    .clicked()
+                if icon_button(
+                    ui,
+                    Icon::Fullscreen,
+                    &format!("全屏截图 ({})", config.hotkeys.fullscreen_capture),
+                    false,
+                )
+                .clicked()
                 {
                     let _ = cmd_tx.send(AppCommand::TriggerCapture(CaptureMode::FullScreen));
                 }
-
-                if ui
-                    .button("贴图")
-                    .on_hover_text(format!("剪贴板图像置顶 ({})", config.hotkeys.pin_clipboard))
-                    .clicked()
+                if icon_button(
+                    ui,
+                    Icon::Pin,
+                    &format!("剪贴板图像置顶 ({})", config.hotkeys.pin_clipboard),
+                    false,
+                )
+                .clicked()
                 {
                     let _ = cmd_tx.send(AppCommand::PinFromClipboard);
                 }
-
-                if ui
-                    .button("🔴录制")
-                    .on_hover_text(format!("屏幕录制 ({})", config.hotkeys.screen_record))
-                    .clicked()
+                if icon_button(ui, Icon::Paste, "从剪贴板粘贴图像并进入编辑", false).clicked() {
+                    let _ = cmd_tx.send(AppCommand::PasteToEditor);
+                }
+                if icon_button(
+                    ui,
+                    Icon::Record,
+                    &format!("屏幕录制 ({})", config.hotkeys.screen_record),
+                    false,
+                )
+                .clicked()
                 {
                     let _ = cmd_tx.send(AppCommand::StartRecording);
                 }
-
-                if ui
-                    .button("历史")
-                    .on_hover_text("打开历史记录与回收站")
-                    .clicked()
-                {
+                if icon_button(ui, Icon::History, "历史记录与回收站", false).clicked() {
                     let _ = cmd_tx.send(AppCommand::OpenHistory);
                 }
 
-                let gear_text = if has_hotkey_conflict {
-                    egui::RichText::new("⚙!").color(Color32::from_rgb(251, 191, 36))
-                } else {
-                    egui::RichText::new("⚙")
-                };
                 let gear_tip = if has_hotkey_conflict {
                     "存在全局快捷键冲突，点击前往设置修复"
                 } else {
                     "打开设置中心"
                 };
-                if ui.button(gear_text).on_hover_text(gear_tip).clicked() {
+                if icon_button(ui, Icon::Settings, gear_tip, has_hotkey_conflict).clicked() {
                     let _ = cmd_tx.send(AppCommand::OpenSettings);
                 }
 
-                if ui
-                    .button("«")
-                    .on_hover_text("折叠小窗口")
-                    .clicked()
-                {
+                ui.separator();
+
+                if icon_button(ui, Icon::Collapse, "折叠小窗口", false).clicked() {
                     config.ui.dock_collapsed = true;
                     let _ = config.save();
                 }
-
-                if ui
-                    .button("×")
-                    .on_hover_text("隐藏到系统托盘（可从托盘重新呼出）")
-                    .clicked()
-                {
+                if icon_button(ui, Icon::Close, "隐藏到系统托盘", false).clicked() {
                     *dock_visible = false;
                 }
             }

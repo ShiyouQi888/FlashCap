@@ -238,7 +238,8 @@ fn build_tray_menu(id_map: &mut HashMap<MenuId, AppCommand>) -> Menu {
     let item_region = MenuItem::new("区域 / 窗口截图", true, None);
     let item_full = MenuItem::new("全屏截图", true, None);
     let item_pin = MenuItem::new("剪贴板直接贴图", true, None);
-    let item_record = MenuItem::new("🔴 屏幕录制...", true, None);
+    let item_paste = MenuItem::new("粘贴剪贴板图像并编辑", true, None);
+    let item_record = MenuItem::new("屏幕录制...", true, None);
     let item_record_monitor = MenuItem::new("录制当前屏幕", true, None);
     let item_dock = MenuItem::new("显示 / 隐藏悬浮小窗口", true, None);
     let item_history = MenuItem::new("历史记录与回收站...", true, None);
@@ -255,6 +256,7 @@ fn build_tray_menu(id_map: &mut HashMap<MenuId, AppCommand>) -> Menu {
         AppCommand::TriggerCapture(CaptureMode::FullScreen),
     );
     id_map.insert(item_pin.id().clone(), AppCommand::PinFromClipboard);
+    id_map.insert(item_paste.id().clone(), AppCommand::PasteToEditor);
     id_map.insert(item_record.id().clone(), AppCommand::StartRecording);
     id_map.insert(item_record_monitor.id().clone(), AppCommand::RecordCurrentMonitor);
     id_map.insert(item_dock.id().clone(), AppCommand::ToggleDock);
@@ -269,6 +271,7 @@ fn build_tray_menu(id_map: &mut HashMap<MenuId, AppCommand>) -> Menu {
     let _ = menu.append(&item_region);
     let _ = menu.append(&item_full);
     let _ = menu.append(&item_pin);
+    let _ = menu.append(&item_paste);
     let _ = menu.append(&item_record);
     let _ = menu.append(&item_record_monitor);
     let _ = menu.append(&PredefinedMenuItem::separator());

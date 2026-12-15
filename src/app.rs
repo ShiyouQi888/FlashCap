@@ -29,9 +29,24 @@ use crate::ui::tray::TrayAndHotkeyService;
 use eframe::egui;
 use egui::ViewportCommand;
 use image::RgbaImage;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
+
+/// 覆盖层关闭后待弹出的「另存为」任务（下一帧再弹出，避免被置顶的全屏覆盖层遮挡）
+struct PendingSaveAs {
+    image: RgbaImage,
+    hist_src: HistorySource,
+    default_path: PathBuf,
+}
+
+/// 后台线程弹出系统保存对话框后的返回结果
+struct SaveDialogOutcome {
+    path: Option<PathBuf>,
+    image: RgbaImage,
+    hist_src: HistorySource,
+}
 
 pub struct FlashCapApp {
     _single_instance: SingleInstanceGuard,
@@ -48,6 +63,10 @@ pub struct FlashCapApp {
     capture_session: Option<CaptureSession>,
     overlay_ui: CaptureOverlayUi,
     pending_capture: Option<(CaptureMode, Instant)>,
+    /// 覆盖层已关闭、等待弹出的「另存为」任务
+    pending_save_as: Option<PendingSaveAs>,
+    /// 后台「另存为」对话框结果接收端
+    save_dialog_rx: Option<Receiver<SaveDialogOutcome>>,
 
     scroll_session: Option<ScrollCaptureSession>,
     ocr_win: OcrWindowState,
@@ -102,6 +121,8 @@ impl FlashCapApp {
             capture_session: None,
             overlay_ui: CaptureOverlayUi::default(),
             pending_capture: None,
+            pending_save_as: None,
+            save_dialog_rx: None,
             scroll_session: None,
             ocr_win,
             history_store,
@@ -426,6 +447,59 @@ impl FlashCapApp {
         }
     }
 
+    fn spawn_save_as_dialog(&mut self, ctx: &egui::Context, pending: PendingSaveAs) {
+        let (tx, rx) = mpsc::channel();
+        let repaint_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new()
+                .add_filter("PNG 图片", &["png"])
+                .add_filter("JPG 图片", &["jpg", "jpeg"])
+                .add_filter("WebP 图片", &["webp"]);
+            if let Some(parent) = pending.default_path.parent() {
+                dialog = dialog.set_directory(parent);
+            }
+            if let Some(name) = pending.default_path.file_name().and_then(|n| n.to_str()) {
+                dialog = dialog.set_file_name(name);
+            }
+            let path = dialog.save_file();
+            let _ = tx.send(SaveDialogOutcome {
+                path,
+                image: pending.image,
+                hist_src: pending.hist_src,
+            });
+            repaint_ctx.request_repaint();
+        });
+        self.save_dialog_rx = Some(rx);
+    }
+
+    fn finish_save_as(&mut self, outcome: SaveDialogOutcome) {
+        let Some(path) = outcome.path else {
+            return; // 用户取消另存为
+        };
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("png")
+            .to_ascii_lowercase();
+        let fmt = match ext.as_str() {
+            "jpg" | "jpeg" => crate::core::config::ImageFormatConfig::Jpg,
+            "webp" => crate::core::config::ImageFormatConfig::Webp,
+            _ => crate::core::config::ImageFormatConfig::Png,
+        };
+        match save_image_to_file(
+            &outcome.image,
+            &path,
+            fmt,
+            self.config.save.jpg_quality,
+        ) {
+            Ok(()) => {
+                self.record_history(&outcome.image, outcome.hist_src);
+                self.set_toast(format!("已保存: {}", path.display()));
+            }
+            Err(e) => self.set_toast(e),
+        }
+    }
+
     fn handle_commands(&mut self, ctx: &egui::Context) {
         while let Ok(cmd) = self.cmd_rx.try_recv() {
             match cmd {
@@ -450,6 +524,14 @@ impl FlashCapApp {
                     Err(e) => {
                         self.set_toast(e);
                     }
+                },
+                AppCommand::PasteToEditor => match read_image_from_clipboard() {
+                    Ok(img) => {
+                        self.close_capture_session();
+                        self.open_editor_with_image(img, CaptureMode::RegionOrWindow);
+                        self.set_toast("已从剪贴板粘贴图像，可开始标注");
+                    }
+                    Err(e) => self.set_toast(e),
                 },
                 AppCommand::ToggleDock => {
                     self.dock_visible = !self.dock_visible;
@@ -555,42 +637,17 @@ impl FlashCapApp {
                         Err(e) => session.set_toast(e),
                     }
                 } else {
+                    // 覆盖层是置顶全屏窗口；若在当前帧同步弹出系统「另存为」对话框，
+                    // 对话框会被压在覆盖层后面而主线程阻塞在模态循环里，表现为整机卡死。
+                    // 先关闭覆盖层，下一帧等置顶窗口真正隐藏后，再在后台线程弹出对话框。
                     let default_path = self.config.generate_save_path(None);
-                    let mut dialog = rfd::FileDialog::new()
-                        .add_filter("PNG 图片", &["png"])
-                        .add_filter("JPG 图片", &["jpg", "jpeg"])
-                        .add_filter("WebP 图片", &["webp"]);
-                    if let Some(parent) = default_path.parent() {
-                        dialog = dialog.set_directory(parent);
-                    }
-                    if let Some(name) = default_path.file_name().and_then(|n| n.to_str()) {
-                        dialog = dialog.set_file_name(name);
-                    }
-                    if let Some(path) = dialog.save_file() {
-                        let ext = path
-                            .extension()
-                            .and_then(|e| e.to_str())
-                            .unwrap_or("png")
-                            .to_ascii_lowercase();
-                        let fmt = match ext.as_str() {
-                            "jpg" | "jpeg" => crate::core::config::ImageFormatConfig::Jpg,
-                            "webp" => crate::core::config::ImageFormatConfig::Webp,
-                            _ => crate::core::config::ImageFormatConfig::Png,
-                        };
-                        match save_image_to_file(
-                            &final_img,
-                            &path,
-                            fmt,
-                            self.config.save.jpg_quality,
-                        ) {
-                            Ok(()) => {
-                                self.close_capture_session();
-                                self.record_history(&final_img, hist_src);
-                                self.set_toast(format!("已保存: {}", path.display()));
-                            }
-                            Err(e) => session.set_toast(e),
-                        }
-                    }
+                    self.close_capture_session();
+                    self.pending_save_as = Some(PendingSaveAs {
+                        image: final_img,
+                        hist_src,
+                        default_path,
+                    });
+                    ctx.request_repaint();
                 }
             }
             OverlayAction::PinSelection => {
@@ -673,6 +730,26 @@ impl eframe::App for FlashCapApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_commands(ctx);
 
+        // 轮询后台「另存为」对话框结果（非阻塞，避免主线程卡在模态循环里）
+        if let Some(rx) = &self.save_dialog_rx {
+            match rx.try_recv() {
+                Ok(outcome) => {
+                    self.save_dialog_rx = None;
+                    self.finish_save_as(outcome);
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.save_dialog_rx = None;
+                }
+            }
+        }
+        // 覆盖层关闭后的下一帧再弹出系统保存对话框
+        if let Some(pending) = self.pending_save_as.take() {
+            self.spawn_save_as_dialog(ctx, pending);
+        }
+
         // 延迟触发截图（确保自身小窗口/贴图已隐藏并刷新桌面合成）
         if let Some((mode, target_time)) = self.pending_capture {
             let now = Instant::now();
@@ -707,7 +784,9 @@ impl eframe::App for FlashCapApp {
                 || self.history_win.open
                 || self.record_setup_open
                 || self.pending_record.is_some()
-                || self.recorder.is_some())
+                || self.recorder.is_some()
+                || self.pending_save_as.is_some()
+                || self.save_dialog_rx.is_some())
         {
             ctx.send_viewport_cmd(ViewportCommand::RequestPaintWhileHidden);
         }

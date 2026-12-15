@@ -2,6 +2,8 @@ use crate::core::config::{AppConfig, ImageFormatConfig, WatermarkPosition};
 use crate::core::ocr::available_ocr_languages;
 use crate::core::state::AppCommand;
 use crate::platform::windows_util::is_current_process_elevated;
+use crate::ui::icons::{Icon, draw_icon, icon_heading};
+use crate::ui::theme;
 use crate::ui::tray::HotkeySlotStatus;
 use egui::{Color32, ScrollArea, ViewportBuilder, ViewportId};
 use std::sync::mpsc::Sender;
@@ -35,14 +37,14 @@ pub fn render_settings_window(
 
         egui::CentralPanel::default().show(vp_ui, |ui| {
             ScrollArea::vertical().show(ui, |ui| {
-                ui.heading("⚡ FlashCap 设置中心");
+                icon_heading(ui, Icon::Settings, "FlashCap 设置中心");
                 ui.label(
                     egui::RichText::new(format!(
                         "配置文件: {}",
                         AppConfig::config_file_path().display()
                     ))
                     .size(11.5)
-                    .color(Color32::GRAY),
+                    .color(theme::TEXT_DIM),
                 );
                 ui.add_space(10.0);
 
@@ -447,15 +449,31 @@ fn hotkey_row(
     ui.add(egui::TextEdit::singleline(value).desired_width(135.0));
     match status {
         Some(s) if s.registered => {
-            ui.label(egui::RichText::new("✓ 已注册").color(Color32::from_rgb(74, 222, 128)));
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(egui::Vec2::splat(14.0), egui::Sense::hover());
+                draw_icon(
+                    ui.painter(),
+                    egui::Rect::from_center_size(r.center(), egui::Vec2::splat(14.0)),
+                    Icon::Check,
+                    theme::SUCCESS,
+                    1.8,
+                );
+                ui.label(egui::RichText::new("已注册").color(theme::SUCCESS).size(12.0));
+            });
         }
         Some(s) => {
             let msg = s.error.as_deref().unwrap_or("未生效");
-            ui.label(
-                egui::RichText::new(format!("⚠ {msg}"))
-                    .color(Color32::from_rgb(251, 191, 36))
-                    .size(12.0),
-            );
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(egui::Vec2::splat(14.0), egui::Sense::hover());
+                draw_icon(
+                    ui.painter(),
+                    egui::Rect::from_center_size(r.center(), egui::Vec2::splat(14.0)),
+                    Icon::Warning,
+                    theme::WARNING,
+                    1.8,
+                );
+                ui.label(egui::RichText::new(msg).color(theme::WARNING).size(12.0));
+            });
         }
         None => {
             ui.label("-");

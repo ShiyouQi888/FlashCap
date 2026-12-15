@@ -102,9 +102,21 @@ impl RecorderHandle {
         let worker = thread::Builder::new()
             .name("flashcap-recorder".to_string())
             .spawn(move || {
-                let result = record_loop(&opts, &pause_w, &stop_w, &tx);
-                if let Err(e) = result {
-                    let _ = tx.send(RecordEvent::Failed(e));
+                // 编码器底层（openh264）在极端情况下会 panic；捕获后转为 Failed 事件，
+                // 避免线程静默死亡导致 UI 永远等不到结束事件。
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    record_loop(&opts, &pause_w, &stop_w, &tx)
+                }));
+                match result {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        let _ = tx.send(RecordEvent::Failed(e));
+                    }
+                    Err(_) => {
+                        let _ = tx.send(RecordEvent::Failed(
+                            "录制线程异常中止（编码器内部错误）".to_string(),
+                        ));
+                    }
                 }
             })
             .map_err(|e| format!("启动录制线程失败: {e}"))?;
@@ -305,9 +317,12 @@ fn encode_mp4_loop(
     started: Instant,
 ) -> Result<(), String> {
     let (w, h) = (opts.region.width as usize, opts.region.height as usize);
+    // openh264 的 RGBA→YUV 转换要求宽高均为偶数；奇数尺寸录制区域先补 1 像素再编码，
+    // 否则编码线程会直接 panic（此前导致任意奇数宽高选区/窗口都无法录制）。
+    let (enc_w, enc_h) = (w.next_multiple_of(2), h.next_multiple_of(2));
     let file = File::create(&opts.output_path)
         .map_err(|e| format!("创建 MP4 文件失败: {e}"))?;
-    let mut muxer = Mp4Muxer::new(BufWriter::new(file), w, h, opts.fps)?;
+    let mut muxer = Mp4Muxer::new(BufWriter::new(file), enc_w, enc_h, opts.fps)?;
     let frame_dur = muxer.frame_dur;
 
     loop {
@@ -338,7 +353,8 @@ fn encode_mp4_loop(
 
         let region = opts.region;
         let rgba = capture_screen_region_rgba(region.x, region.y, region.width, region.height)?;
-        if !muxer.push_rgba(rgba.as_raw())? {
+        let (_, _, padded) = pad_rgba_to_even(rgba.as_raw(), w, h);
+        if !muxer.push_rgba(&padded)? {
             continue;
         }
         *frames += 1;
@@ -457,6 +473,35 @@ fn suggest_bitrate(w: usize, h: usize, fps: u32) -> u64 {
     raw.clamp(600_000, 12_000_000)
 }
 
+/// 将 RGBA 帧补齐到偶数宽高（向右、向下复制边缘像素），已为偶数时零拷贝返回。
+/// openh264 的 `RgbaSliceU8`/`YUVBuffer` 转换硬性要求宽高均为偶数。
+fn pad_rgba_to_even<'a>(rgba: &'a [u8], w: usize, h: usize) -> (usize, usize, std::borrow::Cow<'a, [u8]>) {
+    let enc_w = w.next_multiple_of(2);
+    let enc_h = h.next_multiple_of(2);
+    if enc_w == w && enc_h == h {
+        return (w, h, std::borrow::Cow::Borrowed(rgba));
+    }
+    let mut out = vec![0u8; enc_w * enc_h * 4];
+    for y in 0..h {
+        let src_row = &rgba[y * w * 4..(y + 1) * w * 4];
+        let dst = y * enc_w * 4;
+        out[dst..dst + w * 4].copy_from_slice(src_row);
+        if enc_w > w {
+            // 右侧补齐列复制最右一列像素
+            let last_px = &src_row[(w - 1) * 4..w * 4];
+            out[dst + w * 4..dst + enc_w * 4].copy_from_slice(last_px);
+        }
+    }
+    if enc_h > h {
+        // 底部补齐行复制最后一行像素
+        let last_row = out[(h - 1) * enc_w * 4..h * enc_w * 4].to_vec();
+        for row in out[h * enc_w * 4..].chunks_exact_mut(enc_w * 4) {
+            row.copy_from_slice(&last_row);
+        }
+    }
+    (enc_w, enc_h, std::borrow::Cow::Owned(out))
+}
+
 /// openh264 输出的 NAL 带 Annex-B 起始码（00 00 01 / 00 00 00 01），
 /// MP4 的 avcC/stsd 需要不含起始码的裸 NAL，这里统一剥离。
 fn strip_annex_b_start_code(nal: &[u8]) -> &[u8] {
@@ -491,6 +536,33 @@ mod tests {
     fn test_suggest_bitrate_range() {
         let b = suggest_bitrate(1920, 1080, 30);
         assert!(b >= 600_000 && b <= 12_000_000);
+    }
+
+    #[test]
+    fn test_pad_rgba_to_even() {
+        // 偶数尺寸保持原样零拷贝
+        let even = vec![7u8; 4 * 2 * 4];
+        let (w, h, data) = pad_rgba_to_even(&even, 4, 2);
+        assert_eq!((w, h), (4, 2));
+        assert!(matches!(data, std::borrow::Cow::Borrowed(_)));
+
+        // 3x3 奇数尺寸补齐为 4x4：右侧列 / 底部行复制边缘像素
+        let mut src = vec![0u8; 3 * 3 * 4];
+        for y in 0..3usize {
+            for x in 0..3usize {
+                let v = (y * 3 + x + 1) as u8;
+                let i = (y * 3 + x) * 4;
+                src[i..i + 4].copy_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let (w, h, data) = pad_rgba_to_even(&src, 3, 3);
+        assert_eq!((w, h), (4, 4));
+        assert_eq!(data.len(), 4 * 4 * 4);
+        // (3,0) 应为 (2,0) 的复制；(0,3) 应为 (0,2) 的复制；(3,3) 应为 (2,2) 的复制
+        let px = |x: usize, y: usize| data[(y * 4 + x) * 4];
+        assert_eq!(px(3, 0), px(2, 0));
+        assert_eq!(px(0, 3), px(0, 2));
+        assert_eq!(px(3, 3), px(2, 2));
     }
 
     /// 真实回归：合成若干帧 → H.264 编码 → MP4 封装 → 读回校验轨道与帧数。

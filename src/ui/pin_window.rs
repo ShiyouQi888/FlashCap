@@ -1,6 +1,8 @@
 use crate::core::config::AppConfig;
 use crate::core::rasterizer::save_image_to_file;
 use crate::platform::clipboard::write_image_to_clipboard;
+use crate::ui::icons::{Icon, draw_icon, icon_button};
+use crate::ui::theme;
 use egui::{
     Color32, ColorImage, CornerRadius, Frame, Margin, Stroke, TextureHandle, TextureOptions, Vec2,
     ViewportBuilder, ViewportCommand, ViewportId,
@@ -238,15 +240,15 @@ pub fn render_pin_windows(
                     );
                     ui.separator();
 
-                    if ui.button("🔤 识别文字 (OCR)").clicked() {
+                    if ui.button("识别文字 (OCR)").clicked() {
                         pending_action = Some(PinAction::RunOcr(pin.image.clone()));
                         ui.close();
                     }
-                    if ui.button("📚 收纳为叠放卡片 (Ctrl+G)").clicked() {
+                    if ui.button("收纳为叠放卡片 (Ctrl+G)").clicked() {
                         pending_action = Some(PinAction::CollapseIntoGroup(pin.id));
                         ui.close();
                     }
-                    if pin.group_id.is_some() && ui.button("↗ 移出当前分组").clicked() {
+                    if pin.group_id.is_some() && ui.button("移出当前分组").clicked() {
                         pending_action = Some(PinAction::Ungroup(pin.id));
                         ui.close();
                     }
@@ -408,15 +410,16 @@ pub fn render_pin_windows(
             let panel_resp = egui::CentralPanel::default().frame(frame).show(vp_ui, |ui| {
                 // 顶部标题与数量徽标（可拖拽）
                 ui.horizontal(|ui| {
-                    let drag = ui
-                        .add(
-                            egui::Label::new(
-                                egui::RichText::new("📚")
-                                    .size(14.0),
-                            )
-                            .sense(egui::Sense::drag()),
-                        )
-                        .on_hover_text("拖拽移动叠放卡片");
+                    let (drag_rect, drag) =
+                        ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::drag());
+                    draw_icon(
+                        ui.painter(),
+                        egui::Rect::from_center_size(drag_rect.center(), Vec2::splat(18.0)),
+                        Icon::Copy,
+                        theme::TEXT_DIM,
+                        1.6,
+                    );
+                    let drag = drag.on_hover_text("拖拽移动叠放卡片");
                     if drag.drag_started() {
                         vp_ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                     }
@@ -466,7 +469,7 @@ pub fn render_pin_windows(
 
                 // 底部切换与展开栏
                 ui.horizontal(|ui| {
-                    if ui.button("◀").clicked() {
+                    if icon_button(ui, Icon::Collapse, "上一张", false).clicked() {
                         grp.active_idx = (grp.active_idx + count - 1) % count;
                     }
                     ui.label(
@@ -474,7 +477,7 @@ pub fn render_pin_windows(
                             .size(11.5)
                             .color(Color32::GRAY),
                     );
-                    if ui.button("▶").clicked() {
+                    if icon_button(ui, Icon::Expand, "下一张", false).clicked() {
                         grp.active_idx = (grp.active_idx + 1) % count;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

@@ -4,8 +4,12 @@
 //! - 录制中悬浮控制条（暂停/继续、结束）
 
 use crate::core::recorder::RecordRegion;
+use crate::ui::icons::{
+    Icon, danger_icon_text_button, draw_icon, icon_heading, icon_text_button,
+};
+use crate::ui::theme;
 use egui::{
-    Color32, CornerRadius, Frame, Margin, Stroke, ViewportBuilder, ViewportId, ViewportCommand,
+    CornerRadius, Margin, Rect, Sense, Vec2, ViewportBuilder, ViewportId, ViewportCommand,
 };
 
 /// 用户选择的录制范围来源
@@ -40,7 +44,7 @@ pub fn render_record_setup(
     let vp_id = ViewportId::from_hash_of("flashcap_record_setup");
     let builder = ViewportBuilder::default()
         .with_title("FlashCap 屏幕录制")
-        .with_inner_size([360.0, 232.0])
+        .with_inner_size([360.0, 250.0])
         .with_resizable(false)
         .with_always_on_top();
 
@@ -55,50 +59,36 @@ pub fn render_record_setup(
         }
 
         egui::CentralPanel::default().show(vp_ui, |ui| {
-            ui.heading("🔴 屏幕录制");
+            icon_heading(ui, Icon::Record, "屏幕录制");
             ui.label(
                 egui::RichText::new(format!("{format_label} · {fps} fps · 全程本地处理"))
                     .size(12.0)
-                    .color(Color32::from_rgb(150, 160, 180)),
+                    .color(theme::TEXT_DIM),
             );
-            ui.add_space(8.0);
-            ui.label("选择录制范围：");
+            ui.add_space(10.0);
+            ui.label(
+                egui::RichText::new("选择录制范围")
+                    .size(12.5)
+                    .color(theme::TEXT_DIM),
+            );
 
-            if ui
-                .add(
-                    egui::Button::new(
-                        egui::RichText::new("▣  自定义区域 / 窗口").size(13.0),
-                    )
-                    .min_size(egui::vec2(200.0, 30.0)),
-                )
+            if icon_text_button(ui, Icon::Region, "自定义区域 / 窗口", false)
                 .on_hover_text("进入框选，可悬停窗口自动识别边界")
                 .clicked()
             {
                 action = Some(RecordSetupAction::Start(RecordScopeChoice::Selection));
                 should_close = true;
             }
-            if ui
-                .add(
-                    egui::Button::new(egui::RichText::new("▢  当前屏幕（全屏）").size(13.0))
-                        .min_size(egui::vec2(200.0, 30.0)),
-                )
-                .clicked()
-            {
+            if icon_text_button(ui, Icon::Monitor, "当前屏幕（全屏）", false).clicked() {
                 action = Some(RecordSetupAction::Start(RecordScopeChoice::CurrentMonitor));
                 should_close = true;
             }
-            if ui
-                .add(
-                    egui::Button::new(egui::RichText::new("⊞  所有显示器").size(13.0))
-                        .min_size(egui::vec2(200.0, 30.0)),
-                )
-                .clicked()
-            {
+            if icon_text_button(ui, Icon::Monitors, "所有显示器", false).clicked() {
                 action = Some(RecordSetupAction::Start(RecordScopeChoice::AllMonitors));
                 should_close = true;
             }
 
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             if ui.button("取消").clicked() {
                 action = Some(RecordSetupAction::Cancel);
                 should_close = true;
@@ -117,7 +107,7 @@ pub fn render_record_countdown(ctx: &egui::Context, secs_left: f32) -> bool {
     let vp_id = ViewportId::from_hash_of("flashcap_record_countdown");
     let builder = ViewportBuilder::default()
         .with_title("FlashCap 录制倒计时")
-        .with_inner_size([260.0, 120.0])
+        .with_inner_size([260.0, 124.0])
         .with_resizable(false)
         .with_decorations(false)
         .with_transparent(true)
@@ -126,20 +116,28 @@ pub fn render_record_countdown(ctx: &egui::Context, secs_left: f32) -> bool {
 
     let mut cancelled = false;
     ctx.show_viewport_immediate(vp_id, builder, |vp_ui, _class| {
-        let frame = Frame::NONE
-            .fill(Color32::from_rgba_unmultiplied(24, 26, 33, 244))
-            .stroke(Stroke::new(1.5, Color32::from_rgb(239, 68, 68)))
+        let frame = theme::overlay_frame(244, theme::DANGER)
             .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::symmetric(18, 10));
         egui::CentralPanel::default().frame(frame).show(vp_ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new(format!("{} 秒后开始录制", secs_left.ceil() as i32))
-                        .size(16.0)
-                        .color(Color32::WHITE),
-                );
-                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                    draw_icon(
+                        ui.painter(),
+                        Rect::from_center_size(r.center(), Vec2::splat(18.0)),
+                        Icon::Record,
+                        theme::DANGER,
+                        1.8,
+                    );
+                    ui.label(
+                        egui::RichText::new(format!("{} 秒后开始录制", secs_left.ceil() as i32))
+                            .size(16.0)
+                            .color(theme::TEXT),
+                    );
+                });
+                ui.add_space(6.0);
                 if ui.button("取消").clicked() {
                     cancelled = true;
                 }
@@ -165,8 +163,8 @@ pub fn render_record_control_bar(
 ) -> Option<RecordControlAction> {
     let vp_id = ViewportId::from_hash_of("flashcap_record_bar");
     let ppp = ctx.pixels_per_point().max(1.0);
-    let bar_w = 430.0_f32;
-    let bar_h = 52.0_f32;
+    let bar_w = 440.0_f32;
+    let bar_h = 50.0_f32;
     let pos_x = (region.x as f32 / ppp + region.width as f32 / ppp / 2.0 - bar_w / 2.0).max(8.0);
     let pos_y = ((region.y as f32 / ppp) - bar_h - 10.0).max(8.0);
 
@@ -182,37 +180,42 @@ pub fn render_record_control_bar(
     let mut action = None;
     ctx.show_viewport_immediate(vp_id, builder, |vp_ui, _class| {
         vp_ui.ctx().send_viewport_cmd(ViewportCommand::Visible(true));
-        let frame = Frame::NONE
-            .fill(Color32::from_rgba_unmultiplied(24, 26, 33, 244))
-            .stroke(Stroke::new(1.0, Color32::from_rgb(239, 68, 68)))
+        let frame = theme::overlay_frame(244, theme::DANGER)
             .corner_radius(CornerRadius::same(10))
             .inner_margin(Margin::symmetric(10, 6));
         egui::CentralPanel::default().frame(frame).show(vp_ui, |ui| {
             ui.horizontal_centered(|ui| {
-                let dot = if paused { "⏸" } else { "🔴" };
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                draw_icon(
+                    ui.painter(),
+                    Rect::from_center_size(r.center(), Vec2::splat(18.0)),
+                    if paused { Icon::Pause } else { Icon::Record },
+                    if paused { theme::WARNING } else { theme::DANGER },
+                    1.8,
+                );
                 ui.label(
                     egui::RichText::new(format!(
-                        "{dot} {} · {:.0}s · {}帧 · .{}",
+                        "{} · {:.0}s · {}帧 · .{}",
                         if paused { "已暂停" } else { "录制中" },
                         elapsed_secs,
                         frames,
                         format_ext
                     ))
                     .size(12.0)
-                    .color(Color32::WHITE),
+                    .color(theme::TEXT),
                 );
-                if ui.button(if paused { "继续" } else { "暂停" }).clicked() {
+                if icon_text_button(
+                    ui,
+                    if paused { Icon::Play } else { Icon::Pause },
+                    if paused { "继续" } else { "暂停" },
+                    false,
+                )
+                .clicked()
+                {
                     action = Some(RecordControlAction::TogglePause);
                 }
-                if ui
-                    .add(
-                        egui::Button::new(
-                            egui::RichText::new("结束").color(Color32::WHITE),
-                        )
-                        .fill(Color32::from_rgb(220, 38, 38)),
-                    )
-                    .clicked()
-                {
+                if danger_icon_text_button(ui, Icon::Stop, "结束").clicked() {
                     action = Some(RecordControlAction::Stop);
                 }
             });

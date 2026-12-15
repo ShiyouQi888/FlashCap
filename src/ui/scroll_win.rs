@@ -1,8 +1,10 @@
 use crate::core::annotation::PixelRect;
 use crate::core::scroll_stitch::{MAX_SCROLL_STITCH_HEIGHT, ScrollStitcher, StitchPushResult};
 use crate::platform::windows_util::{capture_screen_region_rgba, send_mouse_wheel_at};
+use crate::ui::icons::{Icon, draw_icon, icon_button, icon_text_button};
+use crate::ui::theme;
 use egui::{
-    Color32, ColorImage, CornerRadius, Frame, Margin, ScrollArea, Stroke, TextureHandle,
+    Color32, ColorImage, CornerRadius, Margin, Rect, ScrollArea, Sense, TextureHandle,
     TextureOptions, Vec2, ViewportBuilder, ViewportId,
 };
 use image::RgbaImage;
@@ -207,43 +209,46 @@ pub fn render_scroll_capture_ui(
 
             let mut finish_now = false;
             ctx.show_viewport_immediate(vp_id, builder, |vp_ui, _class| {
-                let frame = Frame::NONE
-                    .fill(Color32::from_rgba_unmultiplied(24, 26, 33, 244))
-                    .stroke(Stroke::new(1.0, Color32::from_rgb(59, 130, 246)))
+                let frame = theme::overlay_frame(244, theme::ACCENT_BORDER)
                     .corner_radius(CornerRadius::same(10))
                     .inner_margin(Margin::symmetric(10, 6));
 
                 egui::CentralPanel::default().frame(frame).show(vp_ui, |ui| {
                     ui.horizontal_centered(|ui| {
-                        let status_dot = if *paused { "⏸" } else { "📜" };
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                        draw_icon(
+                            ui.painter(),
+                            Rect::from_center_size(r.center(), Vec2::splat(18.0)),
+                            if *paused { Icon::Pause } else { Icon::Scroll },
+                            if *paused { theme::WARNING } else { theme::ACCENT_HOVER },
+                            1.8,
+                        );
                         ui.label(
                             egui::RichText::new(format!(
-                                "{status_dot} {} ({}帧/{}px)",
+                                "{} ({}帧/{}px)",
                                 status_note,
                                 stitcher.frame_count(),
                                 stitcher.total_height
                             ))
-                            .size(12.0),
+                            .size(12.0)
+                            .color(theme::TEXT),
                         );
 
-                        if ui
-                            .button(if *paused { "继续" } else { "暂停" })
-                            .clicked()
+                        if icon_text_button(
+                            ui,
+                            if *paused { Icon::Play } else { Icon::Pause },
+                            if *paused { "继续" } else { "暂停" },
+                            false,
+                        )
+                        .clicked()
                         {
                             *paused = !*paused;
                         }
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new("完成").color(Color32::WHITE),
-                                )
-                                .fill(Color32::from_rgb(37, 99, 235)),
-                            )
-                            .clicked()
-                        {
+                        if icon_text_button(ui, Icon::Check, "完成", true).clicked() {
                             finish_now = true;
                         }
-                        if ui.button("✕").on_hover_text("取消滚动截图").clicked() {
+                        if icon_button(ui, Icon::Close, "取消滚动截图", false).clicked() {
                             action = Some(ScrollAction::Cancel);
                         }
                     });
@@ -279,7 +284,20 @@ pub fn render_scroll_capture_ui(
 
                 egui::CentralPanel::default().show(vp_ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.heading("📜 长截图拼接结果");
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                        draw_icon(
+                            ui.painter(),
+                            Rect::from_center_size(r.center(), Vec2::splat(20.0)),
+                            Icon::Scroll,
+                            theme::ACCENT_HOVER,
+                            2.0,
+                        );
+                        ui.label(
+                            egui::RichText::new("长截图拼接结果")
+                                .size(18.0)
+                                .strong()
+                                .color(theme::TEXT),
+                        );
                         ui.separator();
                         ui.label(format!(
                             "{} × {} px · 共 {} 帧",
@@ -289,7 +307,7 @@ pub fn render_scroll_capture_ui(
                         ));
                         if stitcher.has_low_confidence_seams() {
                             ui.label(
-                                egui::RichText::new("⚠ 存在低置信度接缝，可选择接缝微调")
+                                egui::RichText::new("存在低置信度接缝，可选择接缝微调")
                                     .color(Color32::from_rgb(251, 191, 36)),
                             );
                         }
@@ -307,11 +325,11 @@ pub fn render_scroll_capture_ui(
                                     "接缝 #{} (y={}px{})",
                                     *selected_seam + 1,
                                     seams[*selected_seam].y_pos,
-                                    if seams[*selected_seam].low_confidence { " ⚠低置信" } else { "" }
+                                    if seams[*selected_seam].low_confidence { "（低置信）" } else { "" }
                                 ))
                                 .show_ui(ui, |ui| {
                                     for (idx, s) in seams.iter().enumerate() {
-                                        let tag = if s.low_confidence { " ⚠" } else { "" };
+                                        let tag = if s.low_confidence { "（低置信）" } else { "" };
                                         if ui
                                             .selectable_label(
                                                 *selected_seam == idx,
@@ -366,16 +384,10 @@ pub fn render_scroll_capture_ui(
 
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if ui
-                            .add(
-                                egui::Button::new("✏ 进入标注 / 导出")
-                                    .fill(Color32::from_rgb(37, 99, 235)),
-                            )
-                            .clicked()
-                        {
+                        if icon_text_button(ui, Icon::Edit, "进入标注 / 导出", true).clicked() {
                             action = Some(ScrollAction::FinishToEditor(preview_img.clone()));
                         }
-                        if ui.button("📋 直接复制到剪贴板").clicked() {
+                        if icon_text_button(ui, Icon::Copy, "直接复制到剪贴板", false).clicked() {
                             action = Some(ScrollAction::FinishCopy(preview_img.clone()));
                         }
                         if ui.button("取消").clicked() {

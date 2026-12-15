@@ -2,6 +2,10 @@ use crate::core::config::{AppConfig, ImageFormatConfig};
 use crate::core::history::{HistoryEntry, HistoryStore};
 use crate::core::rasterizer::save_image_to_file;
 use crate::platform::clipboard::write_image_to_clipboard;
+use crate::ui::icons::{
+    Icon, danger_icon_text_button, draw_icon, icon_text_button,
+};
+use crate::ui::theme;
 use egui::{
     Color32, ColorImage, ScrollArea, TextureHandle, TextureOptions, Vec2, ViewportBuilder,
     ViewportId,
@@ -75,7 +79,20 @@ pub fn render_history_window(
         egui::CentralPanel::default().show(vp_ui, |ui| {
             // 顶部栏：Tab 切换与搜索
             ui.horizontal(|ui| {
-                ui.heading("🕒 历史记录");
+                let (r, _) = ui.allocate_exact_size(egui::Vec2::splat(20.0), egui::Sense::hover());
+                draw_icon(
+                    ui.painter(),
+                    egui::Rect::from_center_size(r.center(), egui::Vec2::splat(20.0)),
+                    Icon::History,
+                    theme::ACCENT_HOVER,
+                    2.0,
+                );
+                ui.label(
+                    egui::RichText::new("历史记录")
+                        .size(18.0)
+                        .strong()
+                        .color(theme::TEXT),
+                );
                 ui.separator();
                 let active_cnt = store.active_entries().count();
                 let trash_cnt = store.trashed_entries().count();
@@ -184,20 +201,14 @@ pub fn render_history_window(
                         ui.horizontal_wrapped(|ui| {
                             if let Some(img) = state.cached_image.clone() {
                                 if state.tab == HistoryTab::Active {
-                                    if ui
-                                        .add(
-                                            egui::Button::new("✏ 重新编辑")
-                                                .fill(Color32::from_rgb(37, 99, 235)),
-                                        )
-                                        .clicked()
-                                    {
+                                    if icon_text_button(ui, Icon::Edit, "重新编辑", true).clicked() {
                                         action = Some(HistoryAction::ReEdit(img.clone()));
                                         should_close = true;
                                     }
-                                    if ui.button("📌 恢复贴图").clicked() {
+                                    if icon_text_button(ui, Icon::Pin, "恢复贴图", false).clicked() {
                                         action = Some(HistoryAction::Pin(img.clone()));
                                     }
-                                    if ui.button("📋 复制").clicked() {
+                                    if icon_text_button(ui, Icon::Copy, "复制", false).clicked() {
                                         match write_image_to_clipboard(&img) {
                                             Ok(()) => {
                                                 action = Some(HistoryAction::Toast(
@@ -207,10 +218,10 @@ pub fn render_history_window(
                                             Err(e) => action = Some(HistoryAction::Toast(e)),
                                         }
                                     }
-                                    if ui.button("🔤 OCR").clicked() {
+                                    if icon_text_button(ui, Icon::Ocr, "OCR", false).clicked() {
                                         action = Some(HistoryAction::RunOcr(img.clone()));
                                     }
-                                    if ui.button("💾 另存为").clicked()
+                                    if icon_text_button(ui, Icon::Save, "另存为", false).clicked()
                                         && let Some(path) = rfd::FileDialog::new()
                                             .add_filter("PNG 图片", &["png"])
                                             .add_filter("JPG 图片", &["jpg", "jpeg"])
@@ -244,16 +255,16 @@ pub fn render_history_window(
                                             Err(e) => action = Some(HistoryAction::Toast(e)),
                                         }
                                     }
-                                    if ui.button("🗑 移入回收站").clicked() {
+                                    if icon_text_button(ui, Icon::Trash, "移入回收站", false).clicked() {
                                         store.move_to_trash(entry.id);
                                         state.selected_id = None;
                                     }
                                 } else {
-                                    if ui.button("♻ 还原").clicked() {
+                                    if icon_text_button(ui, Icon::Undo, "还原", false).clicked() {
                                         store.restore_from_trash(entry.id);
                                         state.selected_id = None;
                                     }
-                                    if ui.button("❌ 彻底删除").clicked() {
+                                    if danger_icon_text_button(ui, Icon::Trash, "彻底删除").clicked() {
                                         store.delete_permanently(entry.id);
                                         state.selected_id = None;
                                     }

@@ -1,4 +1,6 @@
 use crate::core::ocr::{OcrOutput, available_ocr_languages, recognize_image_local};
+use crate::ui::icons::{Icon, draw_icon, icon_text_button};
+use crate::ui::theme;
 use egui::{
     Color32, ColorImage, CornerRadius, Rect, ScrollArea, Stroke, TextureHandle, TextureOptions,
     Vec2, ViewportBuilder, ViewportId,
@@ -123,7 +125,20 @@ pub fn render_ocr_window(
 
         egui::CentralPanel::default().show(vp_ui, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("🔤 本地离线 OCR");
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
+                draw_icon(
+                    ui.painter(),
+                    Rect::from_center_size(r.center(), Vec2::splat(20.0)),
+                    Icon::Ocr,
+                    theme::ACCENT_HOVER,
+                    2.0,
+                );
+                ui.label(
+                    egui::RichText::new("本地离线 OCR")
+                        .size(18.0)
+                        .strong()
+                        .color(theme::TEXT),
+                );
                 ui.separator();
                 ui.label("识别语言:");
                 let current_label = state
@@ -170,7 +185,17 @@ pub fn render_ocr_window(
 
             if let Some(err) = &state.error {
                 ui.add_space(4.0);
-                ui.colored_label(Color32::from_rgb(248, 113, 113), format!("⚠ {err}"));
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(15.0), egui::Sense::hover());
+                    draw_icon(
+                        ui.painter(),
+                        Rect::from_center_size(r.center(), Vec2::splat(15.0)),
+                        Icon::Warning,
+                        theme::DANGER,
+                        1.8,
+                    );
+                    ui.colored_label(theme::DANGER, err);
+                });
             }
 
             ui.separator();
@@ -242,10 +267,10 @@ pub fn render_ocr_window(
             ui.horizontal(|ui| {
                 let has_text = !state.editable_text.trim().is_empty();
                 if ui
-                    .add_enabled(
-                        has_text,
-                        egui::Button::new("📋 复制全文").fill(Color32::from_rgb(37, 99, 235)),
-                    )
+                    .add_enabled_ui(has_text, |ui| {
+                        icon_text_button(ui, Icon::Copy, "复制全文", true)
+                    })
+                    .inner
                     .clicked()
                 {
                     vp_ctx.copy_text(state.editable_text.clone());
@@ -253,7 +278,10 @@ pub fn render_ocr_window(
                 }
 
                 if ui
-                    .add_enabled(has_text, egui::Button::new("💾 导出 TXT..."))
+                    .add_enabled_ui(has_text, |ui| {
+                        icon_text_button(ui, Icon::Save, "导出 TXT...", false)
+                    })
+                    .inner
                     .clicked()
                     && let Some(path) = rfd::FileDialog::new()
                         .add_filter("文本文件", &["txt"])
@@ -272,7 +300,10 @@ pub fn render_ocr_window(
 
                 if state.can_append_to_overlay
                     && ui
-                        .add_enabled(has_text, egui::Button::new("➕ 追加为文字标注"))
+                        .add_enabled_ui(has_text, |ui| {
+                            icon_text_button(ui, Icon::Edit, "追加为文字标注", false)
+                        })
+                        .inner
                         .clicked()
                 {
                     action = Some(OcrAction::AppendAsTextAnnotation(
