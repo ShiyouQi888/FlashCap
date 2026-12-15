@@ -63,6 +63,8 @@ pub struct FlashCapApp {
     capture_session: Option<CaptureSession>,
     overlay_ui: CaptureOverlayUi,
     pending_capture: Option<(CaptureMode, Instant)>,
+    /// 下一次进入覆盖层是否为「录制范围选择」模式
+    capture_for_record: bool,
     /// 覆盖层已关闭、等待弹出的「另存为」任务
     pending_save_as: Option<PendingSaveAs>,
     /// 后台「另存为」对话框结果接收端
@@ -121,6 +123,7 @@ impl FlashCapApp {
             capture_session: None,
             overlay_ui: CaptureOverlayUi::default(),
             pending_capture: None,
+            capture_for_record: false,
             pending_save_as: None,
             save_dialog_rx: None,
             scroll_session: None,
@@ -276,6 +279,7 @@ impl FlashCapApp {
             || self.pending_capture.is_some()
             || self.scroll_session.is_some()
         {
+            self.capture_for_record = false;
             return;
         }
         let need_delay = (self.config.capture.hide_dock_before_capture && self.dock_visible)
@@ -298,7 +302,15 @@ impl FlashCapApp {
         }
     }
 
+    /// 进入「录制范围选择」覆盖层：单击识别到的窗口或拖动框选区域后直接开始录制
+    fn begin_record_capture(&mut self, ctx: &egui::Context) {
+        self.capture_for_record = true;
+        self.begin_capture(ctx, CaptureMode::RegionOrWindow);
+    }
+
     fn execute_capture_now(&mut self, mode: CaptureMode) {
+        let record_select = self.capture_for_record;
+        self.capture_for_record = false;
         match capture_desktop_snapshot(
             mode,
             self.config.capture.fullscreen_all_monitors,
@@ -330,6 +342,7 @@ impl FlashCapApp {
                     watermark: self.config.watermark.clone(),
                     toast: None,
                     has_elevated_window_warning: snap.has_elevated_window_warning,
+                    record_select,
                 });
             }
             Err(e) => {
@@ -363,6 +376,7 @@ impl FlashCapApp {
             watermark: self.config.watermark.clone(),
             toast: None,
             has_elevated_window_warning: false,
+            record_select: false,
         });
     }
 
@@ -822,8 +836,8 @@ impl eframe::App for FlashCapApp {
             if let Some(action) = render_record_setup(&ctx, &mut self.record_setup_open, self.config.record.fps, fmt_label) {
                 match action {
                     RecordSetupAction::Start(RecordScopeChoice::Selection) => {
-                        // 进入截图覆盖层，框选/悬停窗口后点击「录制」按钮
-                        self.begin_capture(&ctx, CaptureMode::RegionOrWindow);
+                        // 进入录制范围选择覆盖层：单击窗口或拖动框选区域后直接开始录制
+                        self.begin_record_capture(&ctx);
                     }
                     RecordSetupAction::Start(scope) => self.prepare_record(scope, None),
                     RecordSetupAction::Cancel => {}

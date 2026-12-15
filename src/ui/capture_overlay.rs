@@ -339,12 +339,20 @@ pub fn render_capture_overlay(
                         {
                             session.selection = Some(win.rect);
                             session.selection_confirmed = true;
+                            if session.record_select {
+                                result_action = Some(OverlayAction::RecordSelection);
+                            }
+                        } else if session.record_select {
+                            session.set_toast("请单击要录制的窗口，或按住拖动框选录制区域");
                         }
                     } else {
                         let rect = compute_selection_rect(anchor, cur, modifiers.shift, modifiers.alt, session.image_bounds());
                         if rect.w >= 1.0 && rect.h >= 1.0 {
                             session.selection = Some(rect);
                             session.selection_confirmed = true;
+                            if session.record_select {
+                                result_action = Some(OverlayAction::RecordSelection);
+                            }
                         } else {
                             session.selection = None;
                             session.set_toast("选区小于 1×1 px，请重新框选");
@@ -352,7 +360,7 @@ pub fn render_capture_overlay(
                     }
                     overlay_ui.pointer_down_start = None;
                 }
-            } else if let Some(sel) = session.selection {
+            } else if !session.record_select && let Some(sel) = session.selection {
                 let sel_screen = rect_to_screen(sel);
 
                 // 若按下画布且当前在文本编辑，先提交文本
@@ -642,6 +650,7 @@ pub fn render_capture_overlay(
 
             // 5. 未确认选区前显示像素放大镜与取色器
             if !session.selection_confirmed
+                && !session.record_select
                 && let Some(hp) = hover_pos
             {
                 let px = to_pixel(hp);
@@ -712,8 +721,9 @@ pub fn render_capture_overlay(
                     });
             }
 
-            // 7. 悬浮工具栏（选区确认后展示）
+            // 7. 悬浮工具栏（选区确认后展示；录制范围选择模式不进入标注工具栏）
             if session.selection_confirmed
+                && !session.record_select
                 && let Some(sel) = session.selection
             {
                 let sel_screen = rect_to_screen(sel);
@@ -735,6 +745,14 @@ pub fn render_capture_overlay(
             }
 
             // 9. 底部操作提示 / Toast
+            if session.record_select && !session.selection_confirmed {
+                let hint_pos = Pos2::new(screen_rect.center().x - 230.0, screen_rect.min.y + 18.0);
+                draw_pill_label(
+                    painter,
+                    hint_pos,
+                    "录制范围选择：单击窗口直接录制，或按住拖动框选区域 · 右键 / Esc 取消",
+                );
+            }
             if let Some(msg) = session.active_toast() {
                 let toast_pos = Pos2::new(screen_rect.center().x - 110.0, screen_rect.min.y + 18.0);
                 draw_pill_label(painter, toast_pos, msg);

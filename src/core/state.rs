@@ -68,6 +68,9 @@ pub struct CaptureSession {
     pub watermark: WatermarkConfig,
     pub toast: Option<(String, Instant)>,
     pub has_elevated_window_warning: bool,
+    /// v1.2 录制范围选择模式：覆盖层仅用于单击窗口 / 拖动框选录制区域，确认后直接开始录制，
+    /// 不进入截图标注工具栏。
+    pub record_select: bool,
 }
 
 impl CaptureSession {
