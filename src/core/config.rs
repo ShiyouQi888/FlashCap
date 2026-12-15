@@ -25,7 +25,7 @@ impl ImageFormatConfig {
         match self {
             Self::Png => "PNG (无损透明)",
             Self::Jpg => "JPG (体积小)",
-            Self::Webp => "WebP (现代高压缩)",
+            Self::Webp => "WebP (无损压缩)",
         }
     }
 }
@@ -53,7 +53,7 @@ impl RecordFormat {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HotkeyConfig {
     pub region_capture: String,
@@ -66,12 +66,41 @@ pub struct HotkeyConfig {
 impl Default for HotkeyConfig {
     fn default() -> Self {
         Self {
-            region_capture: "Alt+A".to_string(),
-            fullscreen_capture: "PrintScreen".to_string(),
-            window_capture: "Alt+W".to_string(),
+            region_capture: "F1".to_string(),
+            fullscreen_capture: "F4".to_string(),
+            window_capture: "F5".to_string(),
             pin_clipboard: "F3".to_string(),
-            screen_record: "Alt+Shift+R".to_string(),
+            screen_record: "F2".to_string(),
         }
+    }
+}
+
+impl HotkeyConfig {
+    /// 逐槽位把「旧版默认快捷键」迁移为新的 F1–F5 默认值。
+    ///
+    /// 仅当当前值（去除首尾空白后）**恰好等于旧默认值**时才替换：
+    /// - 用户自定义的组合键保持不变；
+    /// - 空值（表示停用该快捷键）保持不变；
+    /// - 已经是新默认值或迁移过之后再次调用不会产生任何改动（幂等）。
+    ///
+    /// 返回 `true` 表示至少有一个槽位被迁移。
+    pub fn migrate_legacy_defaults(&mut self) -> bool {
+        // (槽位, 旧默认值, 新默认值)
+        let slots: [(&mut String, &str, &str); 5] = [
+            (&mut self.region_capture, "Alt+A", "F1"),
+            (&mut self.fullscreen_capture, "PrintScreen", "F4"),
+            (&mut self.window_capture, "Alt+W", "F5"),
+            (&mut self.pin_clipboard, "F3", "F3"),
+            (&mut self.screen_record, "Alt+Shift+R", "F2"),
+        ];
+        let mut changed = false;
+        for (slot, legacy, new_default) in slots {
+            if slot.trim() == legacy && slot.as_str() != new_default {
+                *slot = new_default.to_string();
+                changed = true;
+            }
+        }
+        changed
     }
 }
 
@@ -149,6 +178,8 @@ pub struct UiConfig {
     pub dock_opacity: f32,
     pub dock_always_on_top: bool,
     pub language: String,
+    /// 设置中心侧边栏是否折叠（折叠后仅显示居中图标）。
+    pub settings_sidebar_collapsed: bool,
 }
 
 impl Default for UiConfig {
@@ -160,6 +191,7 @@ impl Default for UiConfig {
             dock_opacity: 0.95,
             dock_always_on_top: true,
             language: "zh-CN".to_string(),
+            settings_sidebar_collapsed: false,
         }
     }
 }
@@ -297,16 +329,42 @@ impl AppConfig {
         }
     }
 
+    /// 录屏文件索引与回收站目录（原始录屏仍保存在「默认保存目录」中）。
+    pub fn recordings_dir() -> PathBuf {
+        if let Some(proj) = ProjectDirs::from("com", "flashcap", "FlashCap") {
+            proj.data_local_dir().join("recordings")
+        } else {
+            PathBuf::from("flashcap_recordings")
+        }
+    }
+
     pub fn load() -> Self {
         let path = Self::config_file_path();
         match fs::read_to_string(&path) {
-            Ok(content) => toml::from_str::<AppConfig>(&content).unwrap_or_default(),
+            Ok(content) => {
+                let (cfg, migrated) = Self::parse_and_migrate(&content);
+                if migrated {
+                    match cfg.save() {
+                        Ok(()) => tracing::info!("已把旧版默认快捷键迁移为 F1–F5 并写入配置"),
+                        Err(e) => tracing::warn!("迁移旧版默认快捷键后保存配置失败: {e}"),
+                    }
+                }
+                cfg
+            }
             Err(_) => {
                 let cfg = Self::default();
                 let _ = cfg.save();
                 cfg
             }
         }
+    }
+
+    /// 解析配置文本并迁移旧版默认快捷键；返回配置与是否发生迁移。
+    /// 解析失败时回退到默认配置（与旧行为一致，不触发迁移）。
+    fn parse_and_migrate(content: &str) -> (Self, bool) {
+        let mut cfg = toml::from_str::<AppConfig>(content).unwrap_or_default();
+        let migrated = cfg.hotkeys.migrate_legacy_defaults();
+        (cfg, migrated)
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -366,6 +424,167 @@ pub fn ensure_parent_dir(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn legacy_hotkeys() -> HotkeyConfig {
+        HotkeyConfig {
+            region_capture: "Alt+A".to_string(),
+            fullscreen_capture: "PrintScreen".to_string(),
+            window_capture: "Alt+W".to_string(),
+            pin_clipboard: "F3".to_string(),
+            screen_record: "Alt+Shift+R".to_string(),
+        }
+    }
+
+    #[test]
+    fn hotkey_defaults_use_function_keys() {
+        let cfg = HotkeyConfig::default();
+        assert_eq!(cfg.region_capture, "F1");
+        assert_eq!(cfg.screen_record, "F2");
+        assert_eq!(cfg.pin_clipboard, "F3");
+        assert_eq!(cfg.fullscreen_capture, "F4");
+        assert_eq!(cfg.window_capture, "F5");
+    }
+
+    #[test]
+    fn legacy_defaults_are_migrated_to_function_keys() {
+        let mut cfg = legacy_hotkeys();
+        assert!(cfg.migrate_legacy_defaults());
+        assert_eq!(cfg, HotkeyConfig::default());
+        assert_eq!(cfg.region_capture, "F1");
+        assert_eq!(cfg.fullscreen_capture, "F4");
+        assert_eq!(cfg.window_capture, "F5");
+        assert_eq!(cfg.pin_clipboard, "F3");
+        assert_eq!(cfg.screen_record, "F2");
+    }
+
+    #[test]
+    fn migration_is_idempotent() {
+        let mut cfg = legacy_hotkeys();
+        assert!(cfg.migrate_legacy_defaults());
+        assert!(!cfg.migrate_legacy_defaults());
+        assert_eq!(cfg, HotkeyConfig::default());
+    }
+
+    #[test]
+    fn new_defaults_are_not_changed_by_migration() {
+        let original = HotkeyConfig::default();
+        let mut cfg = original.clone();
+        assert!(!cfg.migrate_legacy_defaults());
+        assert_eq!(cfg, original);
+    }
+
+    #[test]
+    fn custom_hotkeys_are_preserved() {
+        let custom = HotkeyConfig {
+            region_capture: "Ctrl+Alt+F9".to_string(),
+            fullscreen_capture: "Ctrl+Shift+S".to_string(),
+            window_capture: "Alt+Q".to_string(),
+            pin_clipboard: "Ctrl+Shift+P".to_string(),
+            screen_record: "Ctrl+Shift+R".to_string(),
+        };
+        let mut cfg = custom.clone();
+        assert!(!cfg.migrate_legacy_defaults());
+        assert_eq!(cfg, custom);
+    }
+
+    #[test]
+    fn empty_hotkeys_are_preserved() {
+        let empty = HotkeyConfig {
+            region_capture: String::new(),
+            fullscreen_capture: "  ".to_string(),
+            window_capture: String::new(),
+            pin_clipboard: "   ".to_string(),
+            screen_record: String::new(),
+        };
+        let mut cfg = empty.clone();
+        assert!(!cfg.migrate_legacy_defaults());
+        assert_eq!(cfg, empty);
+        assert!(cfg.region_capture.is_empty());
+        assert_eq!(cfg.fullscreen_capture, "  ");
+    }
+
+    #[test]
+    fn migration_matches_legacy_values_after_trim() {
+        let mut cfg = HotkeyConfig {
+            region_capture: "  Alt+A  ".to_string(),
+            fullscreen_capture: " PrintScreen".to_string(),
+            window_capture: "Alt+W\n".to_string(),
+            pin_clipboard: " F3 ".to_string(),
+            screen_record: "\tAlt+Shift+R ".to_string(),
+        };
+        assert!(cfg.migrate_legacy_defaults());
+        assert_eq!(cfg, HotkeyConfig::default());
+    }
+
+    #[test]
+    fn migration_only_touches_matching_slots() {
+        let mut cfg = HotkeyConfig {
+            region_capture: "Alt+A".to_string(),
+            fullscreen_capture: "F6".to_string(),
+            window_capture: "Alt+W".to_string(),
+            pin_clipboard: "F7".to_string(),
+            screen_record: String::new(),
+        };
+        assert!(cfg.migrate_legacy_defaults());
+        assert_eq!(cfg.region_capture, "F1");
+        assert_eq!(cfg.fullscreen_capture, "F6");
+        assert_eq!(cfg.window_capture, "F5");
+        assert_eq!(cfg.pin_clipboard, "F7");
+        assert_eq!(cfg.screen_record, "");
+        // 第二次调用不应再改动自定义/空槽位。
+        assert!(!cfg.migrate_legacy_defaults());
+        assert_eq!(cfg.fullscreen_capture, "F6");
+        assert_eq!(cfg.screen_record, "");
+    }
+
+    #[test]
+    fn parse_and_migrate_migrates_legacy_toml() {
+        let content = r#"
+[hotkeys]
+region_capture = "Alt+A"
+fullscreen_capture = "PrintScreen"
+window_capture = "Alt+W"
+pin_clipboard = "F3"
+screen_record = "Alt+Shift+R"
+"#;
+        let (cfg, migrated) = AppConfig::parse_and_migrate(content);
+        assert!(migrated);
+        assert_eq!(cfg.hotkeys, HotkeyConfig::default());
+        assert_eq!(cfg.hotkeys.region_capture, "F1");
+        assert_eq!(cfg.hotkeys.screen_record, "F2");
+    }
+
+    #[test]
+    fn parse_and_migrate_keeps_custom_toml() {
+        let content = r#"
+[hotkeys]
+region_capture = "Ctrl+Shift+1"
+fullscreen_capture = "Ctrl+Shift+2"
+window_capture = "Ctrl+Shift+3"
+pin_clipboard = "Ctrl+Shift+4"
+screen_record = "Ctrl+Shift+5"
+"#;
+        let (cfg, migrated) = AppConfig::parse_and_migrate(content);
+        assert!(!migrated);
+        assert_eq!(cfg.hotkeys.region_capture, "Ctrl+Shift+1");
+        assert_eq!(cfg.hotkeys.screen_record, "Ctrl+Shift+5");
+
+        // 缺省字段使用新默认，不应被迁移逻辑再次改动。
+        let (cfg, migrated) = AppConfig::parse_and_migrate("[hotkeys]\nregion_capture = \"Alt+A\"\n");
+        assert!(migrated);
+        assert_eq!(cfg.hotkeys.region_capture, "F1");
+        assert_eq!(cfg.hotkeys.fullscreen_capture, "F4");
+        assert_eq!(cfg.hotkeys.window_capture, "F5");
+        assert_eq!(cfg.hotkeys.pin_clipboard, "F3");
+        assert_eq!(cfg.hotkeys.screen_record, "F2");
+    }
+
+    #[test]
+    fn parse_and_migrate_falls_back_to_defaults_on_invalid_toml() {
+        let (cfg, migrated) = AppConfig::parse_and_migrate("not valid toml = [");
+        assert!(!migrated);
+        assert_eq!(cfg.hotkeys, HotkeyConfig::default());
+    }
 
     #[test]
     fn test_generate_save_path_replaces_placeholders() {

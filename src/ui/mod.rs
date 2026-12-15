@@ -1,9 +1,10 @@
 pub mod capture_overlay;
+pub mod files_page;
 pub mod floating_dock;
-pub mod history_win;
 pub mod icons;
 pub mod ocr_win;
 pub mod pin_window;
+pub mod record_page;
 pub mod record_win;
 pub mod scroll_win;
 pub mod settings_win;

@@ -2,7 +2,8 @@
 //!
 //! 用 egui Painter 在 24×24 归一化网格上绘制线性图标，不依赖系统 emoji 字体，
 //! 保证在任意 Windows 版本 / DPI 下风格一致、清晰无锯齿、颜色可随主题变化。
-//! 同时提供 `icon_button` / `icon_text_button` / `icon_heading` 等配套控件。
+//! 同时提供 `icon_button` / `icon_text_button`（含固定宽高的 `icon_text_button_sized`）
+//! 等配套控件。
 
 use crate::ui::theme;
 use egui::{
@@ -45,6 +46,14 @@ pub enum Icon {
     Monitor,
     Monitors,
     Region,
+    Keyboard,
+    Folder,
+    // 设置 / 系统
+    Sliders,
+    Shield,
+    Info,
+    Image,
+    Refresh,
     // 标注工具
     ToolSelect,
     ToolRect,
@@ -157,9 +166,21 @@ pub fn draw_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32, stro
             pen.poly(&[(19.0, 14.0), (19.0, 19.0), (14.0, 19.0)]);
         }
         Icon::Pin => {
-            pen.circle(12.0, 9.0, 4.8, false);
-            pen.line(12.0, 13.8, 12.0, 21.0);
-            pen.circle(12.0, 9.0, 1.8, true);
+            // 图钉（pushpin）：圆顶钉帽 + 钉颈 + 宽钉座 + 针尖，区别于地图定位针。
+            pen.poly(&[
+                (9.2, 6.8),
+                (8.2, 5.8),
+                (8.2, 4.0),
+                (10.0, 2.2),
+                (14.0, 2.2),
+                (15.8, 4.0),
+                (15.8, 5.8),
+                (14.8, 6.8),
+            ]);
+            pen.line(9.2, 6.8, 9.2, 11.2);
+            pen.line(14.8, 6.8, 14.8, 11.2);
+            pen.rect_outline(4.8, 11.2, 19.2, 16.6, 2.0);
+            pen.line(12.0, 16.6, 12.0, 21.9);
         }
         Icon::Paste => {
             pen.rect_outline(5.0, 5.0, 19.0, 21.0, 2.0);
@@ -224,16 +245,20 @@ pub fn draw_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32, stro
             pen.poly(&[(6.0, 13.0), (12.0, 19.0), (18.0, 13.0)]);
         }
         Icon::Watermark => {
-            pen.closed(&[
-                (12.0, 3.0),
-                (16.5, 9.5),
-                (18.3, 14.5),
-                (16.8, 18.5),
-                (12.0, 21.0),
-                (7.2, 18.5),
-                (5.7, 14.5),
-                (7.5, 9.5),
+            // 印章：圆顶手柄 + 圆角印座 + 底部印记线，区别于水滴。
+            pen.poly(&[
+                (9.3, 9.4),
+                (9.3, 6.0),
+                (9.8, 4.4),
+                (10.9, 3.2),
+                (12.0, 2.8),
+                (13.1, 3.2),
+                (14.2, 4.4),
+                (14.7, 6.0),
+                (14.7, 9.4),
             ]);
+            pen.rect_outline(4.6, 9.4, 19.4, 15.4, 2.0);
+            pen.line(3.8, 19.8, 20.2, 19.8);
         }
         Icon::Ocr => {
             pen.poly(&[(8.0, 4.0), (4.0, 4.0), (4.0, 8.0)]);
@@ -303,6 +328,78 @@ pub fn draw_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32, stro
             pen.rect_fill(3.0, 4.0, 6.0, 7.0, 1.0);
             pen.rect_fill(18.0, 17.0, 21.0, 20.0, 1.0);
         }
+        Icon::Keyboard => {
+            pen.rect_outline(2.0, 6.0, 22.0, 18.0, 2.0);
+            for (x, y) in [
+                (6.0, 9.5),
+                (9.5, 9.5),
+                (13.0, 9.5),
+                (16.5, 9.5),
+                (7.5, 13.0),
+                (11.0, 13.0),
+                (14.5, 13.0),
+                (18.0, 13.0),
+            ] {
+                pen.circle(x, y, 1.0, true);
+            }
+            pen.line(8.0, 15.5, 16.0, 15.5);
+        }
+        Icon::Folder => {
+            pen.closed(&[
+                (3.0, 6.0),
+                (9.0, 6.0),
+                (11.0, 9.0),
+                (21.0, 9.0),
+                (21.0, 19.0),
+                (3.0, 19.0),
+            ]);
+        }
+        Icon::Sliders => {
+            // 三条滑轨 + 错位旋钮，表示系统偏好 / 可调参数。
+            pen.line(3.8, 5.8, 20.2, 5.8);
+            pen.line(3.8, 12.0, 20.2, 12.0);
+            pen.line(3.8, 18.2, 20.2, 18.2);
+            pen.circle(9.4, 5.8, 2.4, true);
+            pen.circle(14.6, 12.0, 2.4, true);
+            pen.circle(7.8, 18.2, 2.4, true);
+        }
+        Icon::Shield => {
+            // 盾牌 + 对勾：运行权限 / 本地离线 / 安全。
+            pen.closed(&[
+                (12.0, 2.8),
+                (20.0, 5.8),
+                (20.0, 11.6),
+                (16.8, 17.2),
+                (12.0, 21.2),
+                (7.2, 17.2),
+                (4.0, 11.6),
+                (4.0, 5.8),
+            ]);
+            pen.poly(&[(8.4, 11.8), (11.1, 14.5), (15.8, 9.2)]);
+        }
+        Icon::Info => {
+            // 圆圈 + 小写 i：关于 / 提示信息。
+            pen.circle(12.0, 12.0, 8.8, false);
+            pen.line(12.0, 11.2, 12.0, 16.6);
+            pen.circle(12.0, 7.4, 1.5, true);
+        }
+        Icon::Image => {
+            // 相框 + 太阳 + 山峰：图片 / 输出格式。
+            pen.rect_outline(2.8, 4.2, 21.2, 19.8, 2.0);
+            pen.circle(7.6, 8.6, 1.8, true);
+            pen.closed(&[(6.4, 15.8), (11.7, 9.8), (17.0, 15.8)]);
+        }
+        Icon::Refresh => {
+            // 顺时针圆弧 + 箭头：刷新 / 重新扫描文件。
+            let mut pts = Vec::with_capacity(25);
+            for i in 0..=24 {
+                let deg = 45.0 + 270.0 * (i as f32 / 24.0);
+                let a = deg.to_radians();
+                pts.push((12.0 + 8.0 * a.cos(), 12.0 + 8.0 * a.sin()));
+            }
+            pen.poly(&pts);
+            pen.poly(&[(13.7, 5.1), (17.7, 6.3), (16.5, 2.3)]);
+        }
         Icon::ToolSelect => {
             pen.fill_poly(&[
                 (6.0, 3.0),
@@ -365,6 +462,7 @@ pub fn icon_button_enabled(
         let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
         let hovered = resp.hovered();
         let pressed = resp.is_pointer_button_down_on();
+        let focused = resp.has_focus();
         let ui_enabled = ui.is_enabled();
         let cr = CornerRadius::same(7);
         let p = ui.painter();
@@ -380,6 +478,14 @@ pub fn icon_button_enabled(
             p.rect_filled(rect, cr, theme::BG_PRESSED);
         } else if hovered && ui_enabled {
             p.rect_filled(rect, cr, theme::BG_HOVER);
+        }
+        if focused {
+            p.rect_stroke(
+                rect,
+                cr,
+                Stroke::new(1.0, theme::ACCENT_BORDER),
+                egui::StrokeKind::Inside,
+            );
         }
         let color = if !ui_enabled {
             theme::TEXT_FAINT
@@ -424,6 +530,32 @@ pub fn primary_icon_button(ui: &mut Ui, icon: Icon, tooltip: &str) -> Response {
 
 /// 图标 + 文字按钮（用于主操作：复制 / 开始录制 等）。
 pub fn icon_text_button(ui: &mut Ui, icon: Icon, label: &str, primary: bool) -> Response {
+    icon_text_button_impl(ui, icon, label, primary, None, 30.0)
+}
+
+/// 固定宽高的图标 + 文字按钮：配色、悬停 / 按下态与描边和 [`icon_text_button`] 完全一致，
+/// 图标与文字作为一个整体在按钮内水平、垂直居中（用于设置页等需要对齐的按钮行）。
+pub fn icon_text_button_sized(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    primary: bool,
+    width: f32,
+    height: f32,
+) -> Response {
+    icon_text_button_impl(ui, icon, label, primary, Some(width), height)
+}
+
+/// `icon_text_button` / `icon_text_button_sized` 的共同实现。
+/// `width = None` 时按内容自适应（与旧版 `icon_text_button` 尺寸、位置完全一致）。
+fn icon_text_button_impl(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    primary: bool,
+    width: Option<f32>,
+    height: f32,
+) -> Response {
     let font = egui::FontId::proportional(13.0);
     let base_color = if primary { Color32::WHITE } else { theme::TEXT };
     let galley = ui
@@ -432,8 +564,8 @@ pub fn icon_text_button(ui: &mut Ui, icon: Icon, label: &str, primary: bool) -> 
     let pad_x = 10.0;
     let icon_w = 16.0;
     let gap = 6.0;
-    let height = 30.0;
-    let w = pad_x * 2.0 + icon_w + gap + galley.size().x;
+    let content_w = icon_w + gap + galley.size().x;
+    let w = width.unwrap_or(pad_x * 2.0 + content_w);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, height), Sense::click());
     let hovered = resp.hovered();
     let pressed = resp.is_pointer_button_down_on();
@@ -468,13 +600,31 @@ pub fn icon_text_button(ui: &mut Ui, icon: Icon, label: &str, primary: bool) -> 
             egui::StrokeKind::Inside,
         );
     }
+    if resp.has_focus() {
+        p.rect_stroke(
+            rect,
+            cr,
+            Stroke::new(
+                1.5,
+                if primary {
+                    Color32::from_rgb(219, 234, 254)
+                } else {
+                    theme::ACCENT_HOVER
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+    }
+    // 图标 + 文字整体水平居中；自适应宽度时 start_x 恰为 rect.min.x + pad_x，
+    // 与旧版左对齐布局像素级一致。
+    let start_x = rect.center().x - content_w / 2.0;
     let icon_rect = Rect::from_center_size(
-        Pos2::new(rect.min.x + pad_x + icon_w / 2.0, rect.center().y),
+        Pos2::new(start_x + icon_w / 2.0, rect.center().y),
         Vec2::splat(icon_w),
     );
     draw_icon(p, icon_rect, icon, fg, 1.6);
     let text_pos = Pos2::new(
-        rect.min.x + pad_x + icon_w + gap,
+        start_x + icon_w + gap,
         rect.center().y - galley.size().y / 2.0,
     );
     p.galley(text_pos, galley, fg);
@@ -516,18 +666,4 @@ pub fn danger_icon_text_button(ui: &mut Ui, icon: Icon, label: &str) -> Response
     );
     p.galley(text_pos, galley, Color32::WHITE);
     resp
-}
-
-/// 标题行：矢量图标 + 加粗文字。
-pub fn icon_heading(ui: &mut Ui, icon: Icon, text: &str) {
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-        draw_icon(ui.painter(), rect.shrink(1.0), icon, theme::ACCENT_HOVER, 2.0);
-        ui.label(
-            egui::RichText::new(text)
-                .size(18.0)
-                .strong()
-                .color(theme::TEXT),
-        );
-    });
 }

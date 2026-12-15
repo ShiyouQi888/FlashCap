@@ -20,6 +20,7 @@ fn main() -> eframe::Result<()> {
 
     enable_per_monitor_dpi_awareness();
 
+    let open_settings_on_start = std::env::args().any(|a| a == "--open-settings");
     let single_instance = match SingleInstanceGuard::try_acquire() {
         Ok(g) => g,
         Err(msg) => {
@@ -56,6 +57,13 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "FlashCap",
         options,
-        Box::new(move |cc| Ok(Box::new(FlashCapApp::new(cc, single_instance, config)))),
+        Box::new(move |cc| {
+            Ok(Box::new(FlashCapApp::new(
+                cc,
+                single_instance,
+                config,
+                open_settings_on_start,
+            )))
+        }),
     )
 }

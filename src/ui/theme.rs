@@ -9,6 +9,14 @@ use std::sync::Arc;
 
 /// 面板 / 卡片底色
 pub const BG_PANEL: Color32 = Color32::from_rgb(24, 26, 33);
+/// 设置中心等大窗的侧边栏底色
+pub const BG_SIDEBAR: Color32 = Color32::from_rgb(20, 22, 29);
+/// 内容卡片底色（比面板略亮，形成层级）
+pub const BG_SURFACE: Color32 = Color32::from_rgb(28, 31, 40);
+/// 卡片内整行悬停底色
+pub const BG_SURFACE_HOVER: Color32 = Color32::from_rgb(34, 38, 50);
+/// 输入框 / 分段控件等内嵌控件底色
+pub const BG_INSET: Color32 = Color32::from_rgb(19, 21, 28);
 /// 次级控件底色（按钮默认）
 pub const BG_CARD: Color32 = Color32::from_rgb(36, 40, 51);
 /// 悬停底色
@@ -25,6 +33,8 @@ pub const BORDER_SOFT: Color32 = Color32::from_rgb(45, 49, 62);
 pub const TEXT: Color32 = Color32::from_rgb(235, 238, 245);
 /// 次级文字
 pub const TEXT_DIM: Color32 = Color32::from_rgb(158, 166, 184);
+/// 辅助说明 / 分组标题（对比度高于 TEXT_FAINT，低于 TEXT_DIM）
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(128, 136, 156);
 /// 禁用文字
 pub const TEXT_FAINT: Color32 = Color32::from_rgb(100, 107, 124);
 

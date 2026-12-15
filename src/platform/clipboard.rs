@@ -7,15 +7,32 @@
 //!
 //! 读取（Windows）：依次尝试 PNG → CF_DIBV5 → CF_DIB → CF_BITMAP，
 //! 解决仅提供 CF_DIB / CF_BITMAP 的软件（部分截图/聊天/办公工具）无法被粘贴的问题。
+//! 上述格式全部失败时，再兜底读取 shell 文件剪贴板：
+//! - `FileContents`：RDP 会话中 rdpclip.exe 会把图片剪贴板重写为临时 PNG 文件，
+//!   此时只有 FileGroupDescriptorW + FileContents，直接按图片字节解码；
+//! - `CF_HDROP`：资源管理器复制图片文件时，从文件列表中取第一个可解码的图片。
+//!
+//! 另提供进程内“最近一次成功复制图像”缓存 `last_copied_image()`，供调用方在
+//! 剪贴板被系统改写且无法从字节解码时兜底。
 //!
 //! 非 Windows 平台保留 arboard 实现。
 
 use image::RgbaImage;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 
 // 剪贴板格式常量（与 Win32 定义一致）
 const CF_BITMAP: u32 = 2;
 const CF_DIB: u32 = 8;
 const CF_DIBV5: u32 = 17;
+const CF_HDROP: u32 = 15;
+
+/// 最近复制图像缓存的最大像素数（约 64MP，RGBA 约 256MB）；超过则不缓存并清空旧值。
+const MAX_CACHED_PIXELS: u64 = 64_000_000;
+/// 读取 shell 文件剪贴板（FileContents / CF_HDROP）时的单份数据上限，避免误读大文件。
+const MAX_SHELL_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+/// CF_HDROP 中允许尝试读取的图片扩展名（对应 image 依赖启用的 PNG/JPEG/WebP/BMP）。
+const HDROP_IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "bmp", "webp"];
 
 /// 将 RGBA 图像编码为 PNG 字节流
 pub fn encode_png(img: &RgbaImage) -> Result<Vec<u8>, String> {
@@ -198,9 +215,102 @@ pub fn decode_dib(bytes: &[u8]) -> Result<RgbaImage, String> {
         .ok_or_else(|| "构造剪贴板图像失败".to_string())
 }
 
+/// 将剪贴板 / 文件字节流按图片格式解码为 RGBA。
+///
+/// 适用于 FileContents（RDP 图片剪贴板里的临时 PNG）与 CF_HDROP 指向的图片文件。
+/// 空数据、非图片数据或多文件拼接导致无法识别时返回 `None`，由调用方继续尝试其他兜底。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn decode_image_payload(bytes: &[u8]) -> Option<RgbaImage> {
+    if bytes.is_empty() {
+        return None;
+    }
+    image::load_from_memory(bytes)
+        .ok()
+        .map(|img| img.to_rgba8())
+}
+
+/// 从候选文件列表中找到第一个可解码的图片文件并读取。
+///
+/// 仅考虑常见图片扩展名，并限制单文件大小，避免误读 CF_HDROP 中的大文件；
+/// 读取或解码失败的文件会被跳过，继续尝试后续文件。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn load_first_image_file(paths: &[PathBuf]) -> Option<RgbaImage> {
+    for path in paths {
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if !HDROP_IMAGE_EXTENSIONS.contains(&ext.as_str()) {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_SHELL_IMAGE_BYTES as u64 {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(path) else {
+            continue;
+        };
+        if let Some(img) = decode_image_payload(&bytes) {
+            return Some(img);
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// 进程内“最近一次成功复制图像”缓存
+// ---------------------------------------------------------------------------
+
+static LAST_COPIED_IMAGE: OnceLock<Mutex<Option<RgbaImage>>> = OnceLock::new();
+
+fn last_copied_slot() -> &'static Mutex<Option<RgbaImage>> {
+    LAST_COPIED_IMAGE.get_or_init(|| Mutex::new(None))
+}
+
+/// 将图像存入指定缓存槽。空图或超过 `max_pixels` 时清空缓存，
+/// 避免回退到更早的过期图像。锁中毒时取回内部值，避免 panic。
+fn store_cached_image_limited(slot: &Mutex<Option<RgbaImage>>, img: &RgbaImage, max_pixels: u64) {
+    let pixels = u64::from(img.width()) * u64::from(img.height());
+    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if pixels == 0 || pixels > max_pixels {
+        *guard = None;
+        return;
+    }
+    *guard = Some(img.clone());
+}
+
+fn store_cached_image(slot: &Mutex<Option<RgbaImage>>, img: &RgbaImage) {
+    store_cached_image_limited(slot, img, MAX_CACHED_PIXELS);
+}
+
+fn load_cached_image(slot: &Mutex<Option<RgbaImage>>) -> Option<RgbaImage> {
+    slot.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// 记录最近一次成功写入剪贴板的图像。仅在写入成功路径调用；失败时保留上一次成功值。
+fn remember_copied_image(img: &RgbaImage) {
+    store_cached_image(last_copied_slot(), img);
+}
+
+/// 最近一次由本进程成功复制到系统剪贴板的图像（进程内缓存，返回克隆）。
+///
+/// 用途：RDP 等环境下系统可能把剪贴板改写成 `FileGroupDescriptorW` + `FileContents`，
+/// 或第三方程序随后覆盖剪贴板，导致 `read_image_from_clipboard` 读不到图像；
+/// 调用方可在此返回值存在时作为兜底（例如 F3 钉图、粘贴）。
+///
+/// 注意：该缓存只在 `write_image_to_clipboard` 成功时更新，不会感知系统剪贴板被
+/// 其他程序改写；调用方应仅在确认当前剪贴板没有可读图像时使用，避免粘贴旧图。
+pub fn last_copied_image() -> Option<RgbaImage> {
+    load_cached_image(last_copied_slot())
+}
+
 #[cfg(windows)]
 mod win_impl {
     use super::*;
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
     use windows::Win32::Foundation::{HANDLE, HGLOBAL, GlobalFree};
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
@@ -213,6 +323,7 @@ mod win_impl {
     use windows::Win32::System::Memory::{
         GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
     };
+    use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
     use windows::core::PCWSTR;
 
     struct ClipboardGuard;
@@ -234,9 +345,13 @@ mod win_impl {
         Err("打开系统剪贴板失败（可能被其他程序占用）".to_string())
     }
 
-    fn register_png_format() -> u32 {
-        let wide: Vec<u16> = "PNG\0".encode_utf16().collect();
+    fn register_format(name: &str) -> u32 {
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
         unsafe { RegisterClipboardFormatW(PCWSTR::from_raw(wide.as_ptr())) }
+    }
+
+    fn register_png_format() -> u32 {
+        register_format("PNG")
     }
 
     fn put_bytes(format: u32, bytes: &[u8]) -> Result<(), String> {
@@ -260,7 +375,7 @@ mod win_impl {
         }
     }
 
-    fn get_bytes(format: u32) -> Option<Vec<u8>> {
+    fn get_bytes_with_limit(format: u32, max_size: usize) -> Option<Vec<u8>> {
         unsafe {
             if IsClipboardFormatAvailable(format).is_err() {
                 return None;
@@ -268,7 +383,7 @@ mod win_impl {
             let handle = GetClipboardData(format).ok()?;
             let hglobal = HGLOBAL(handle.0);
             let size = GlobalSize(hglobal);
-            if size == 0 {
+            if size == 0 || size > max_size {
                 return None;
             }
             let p = GlobalLock(hglobal);
@@ -280,6 +395,63 @@ mod win_impl {
             let _ = GlobalUnlock(hglobal);
             Some(v)
         }
+    }
+
+    fn get_bytes(format: u32) -> Option<Vec<u8>> {
+        get_bytes_with_limit(format, usize::MAX)
+    }
+
+    /// 兜底：读取 shell 文件剪贴板的 `FileContents`。
+    /// RDP 图片剪贴板会提供单个临时 PNG 文件的字节（HGLOBAL/CB 格式），
+    /// 按图片字节解码；多文件拼接或非图片内容解码失败时忽略并返回 None。
+    fn read_file_contents_image() -> Option<RgbaImage> {
+        let fmt = register_format("FileContents");
+        if fmt == 0 {
+            return None;
+        }
+        let bytes = get_bytes_with_limit(fmt, MAX_SHELL_IMAGE_BYTES)?;
+        decode_image_payload(&bytes)
+    }
+
+    /// 兜底：读取 `CF_HDROP`（资源管理器复制的图片文件）中的第一个可解码图片。
+    fn read_cf_hdrop_image() -> Option<RgbaImage> {
+        let paths = collect_hdrop_paths();
+        if paths.is_empty() {
+            return None;
+        }
+        load_first_image_file(&paths)
+    }
+
+    /// 在剪贴板仍打开时用 DragQueryFileW 取出 CF_HDROP 的文件列表。
+    fn collect_hdrop_paths() -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        unsafe {
+            if IsClipboardFormatAvailable(CF_HDROP).is_err() {
+                return paths;
+            }
+            let Ok(handle) = GetClipboardData(CF_HDROP) else {
+                return paths;
+            };
+            let hdrop = HDROP(handle.0);
+            // ifile = 0xFFFFFFFF 时返回文件数量
+            let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, None);
+            // 防御异常剪贴板：限制枚举数量
+            const MAX_HDROP_ENTRIES: u32 = 4096;
+            for i in 0..count.min(MAX_HDROP_ENTRIES) {
+                let len = DragQueryFileW(hdrop, i, None) as usize;
+                if len == 0 {
+                    continue;
+                }
+                let mut buf = vec![0u16; len + 1];
+                let written = DragQueryFileW(hdrop, i, Some(&mut buf)) as usize;
+                if written == 0 {
+                    continue;
+                }
+                buf.truncate(written);
+                paths.push(PathBuf::from(OsString::from_wide(&buf)));
+            }
+        }
+        paths
     }
 
     /// 兜底：读取 CF_BITMAP（HBITMAP）并通过 GetDIBits 转换为 RGBA
@@ -366,6 +538,8 @@ mod win_impl {
         }
         put_bytes(CF_DIBV5, &dibv5)?;
         put_bytes(CF_DIB, &dib)?;
+        // 全部格式写入成功后才记录，失败时保留上一次成功缓存
+        remember_copied_image(img);
         Ok(())
     }
 
@@ -388,7 +562,21 @@ mod win_impl {
         {
             return Ok(img);
         }
-        read_cf_bitmap()
+        if let Ok(img) = read_cf_bitmap() {
+            return Ok(img);
+        }
+        // RDP 会话中 rdpclip.exe 会用 FileGroupDescriptorW + FileContents（临时 PNG 文件）
+        // 替换所有原生图像格式；以下为 shell 文件剪贴板兜底。
+        if let Some(img) = read_file_contents_image() {
+            return Ok(img);
+        }
+        if let Some(img) = read_cf_hdrop_image() {
+            return Ok(img);
+        }
+        Err(
+            "剪贴板中没有可读取的图像（已尝试 PNG / CF_DIBV5 / CF_DIB / CF_BITMAP / FileContents / CF_HDROP）"
+                .to_string(),
+        )
     }
 }
 
@@ -415,6 +603,7 @@ pub fn write_image_to_clipboard(img: &RgbaImage) -> Result<(), String> {
     clipboard
         .set_image(data)
         .map_err(|e| format!("写入剪贴板失败（可能被其他程序占用）: {e}"))?;
+    remember_copied_image(img);
     Ok(())
 }
 
@@ -514,5 +703,151 @@ mod tests {
         assert_eq!(img.get_pixel(1, 0).0, [40, 50, 60, 255]);
         assert_eq!(img.get_pixel(0, 1).0, [70, 80, 90, 255]);
         assert_eq!(img.get_pixel(1, 1).0, [100, 110, 120, 255]);
+    }
+
+    #[test]
+    fn test_decode_image_payload_png() {
+        // 模拟 RDP 剪贴板 FileContents：单个临时 PNG 文件的字节
+        let img = sample_image(7, 5);
+        let png = encode_png(&img).unwrap();
+        let decoded = decode_image_payload(&png).expect("PNG 字节应可被解码");
+        assert_eq!(decoded, img);
+
+        // GlobalSize 可能包含对齐/尾部填充：末尾附带零字节时仍应可解码
+        let mut padded = png.clone();
+        padded.extend_from_slice(&[0u8; 64]);
+        assert_eq!(decode_image_payload(&padded).expect("带尾部填充的 PNG 应可解码"), img);
+    }
+
+    #[test]
+    fn test_decode_image_payload_jpeg() {
+        use image::ImageEncoder;
+        let img = sample_image(9, 5);
+        // JPEG 编码器只接受 RGB8，先去掉 alpha 再编码
+        let rgb = image::DynamicImage::ImageRgba8(img.clone()).to_rgb8();
+        let mut buf = Vec::new();
+        let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 95);
+        enc.write_image(
+            rgb.as_raw(),
+            rgb.width(),
+            rgb.height(),
+            image::ExtendedColorType::Rgb8,
+        )
+        .expect("JPEG 编码失败");
+        let decoded = decode_image_payload(&buf).expect("JPEG 字节应可被解码");
+        assert_eq!(decoded.dimensions(), img.dimensions());
+        assert!(decoded.pixels().all(|p| p.0[3] == 255));
+    }
+
+    #[test]
+    fn test_decode_image_payload_rejects_non_image() {
+        assert!(decode_image_payload(&[]).is_none());
+        assert!(decode_image_payload(b"hello, world").is_none());
+
+        let img = sample_image(3, 3);
+        let png = encode_png(&img).unwrap();
+
+        // 多文件拼接且首个文件不是图片：解码失败，交由 CF_HDROP 等其他兜底继续尝试
+        let mut concatenated = b"readme.txt".to_vec();
+        concatenated.extend_from_slice(&png);
+        assert!(decode_image_payload(&concatenated).is_none());
+
+        // 截断的 PNG（只有签名和部分 IHDR）：解码失败而非 panic
+        assert!(decode_image_payload(&png[..12]).is_none());
+    }
+
+    #[test]
+    fn test_load_first_image_file() {
+        let dir = test_temp_dir("hdrop");
+        let img = sample_image(5, 4);
+        let png = encode_png(&img).unwrap();
+
+        let note = dir.join("note.txt");
+        std::fs::write(&note, b"not an image").unwrap();
+        let broken = dir.join("broken.png");
+        std::fs::write(&broken, b"not a png").unwrap();
+        // 扩展名不在允许列表内，即便内容是 PNG 也跳过
+        let unknown_ext = dir.join("cover.dat");
+        std::fs::write(&unknown_ext, &png).unwrap();
+        let good = dir.join("good.png");
+        std::fs::write(&good, &png).unwrap();
+
+        // 非图片 / 损坏图片 / 非图片扩展名都被跳过，最终读取 good.png
+        let decoded = load_first_image_file(&[
+            note.clone(),
+            broken.clone(),
+            unknown_ext.clone(),
+            good.clone(),
+        ])
+        .expect("应读取到第一个可解码的图片文件");
+        assert_eq!(decoded, img);
+
+        // 缺省文件、目录、无候选时返回 None（目录不会被当作图片文件读取）
+        assert!(load_first_image_file(&[note, broken, unknown_ext, dir.clone()]).is_none());
+        assert!(load_first_image_file(&[]).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_copied_image_cache_helpers() {
+        let slot = Mutex::new(None);
+        assert!(load_cached_image(&slot).is_none());
+
+        let small = sample_image(4, 3); // 12 像素
+        store_cached_image_limited(&slot, &small, 12);
+        assert_eq!(load_cached_image(&slot).unwrap(), small);
+
+        // 返回的是克隆，调用方修改不会污染缓存
+        let mut copy = load_cached_image(&slot).unwrap();
+        copy.put_pixel(0, 0, image::Rgba([1, 2, 3, 4]));
+        assert_eq!(load_cached_image(&slot).unwrap(), small);
+
+        // 超过上限：不缓存新图并清空旧值，避免回退到过期图像
+        let big = sample_image(5, 3); // 15 像素
+        store_cached_image_limited(&slot, &big, 12);
+        assert!(load_cached_image(&slot).is_none());
+
+        // 默认上限下普通截图可正常缓存
+        store_cached_image(&slot, &small);
+        assert_eq!(load_cached_image(&slot).unwrap(), small);
+
+        // 空图不缓存并清空旧值
+        store_cached_image(&slot, &RgbaImage::new(0, 0));
+        assert!(load_cached_image(&slot).is_none());
+    }
+
+    #[test]
+    fn test_remember_copied_image_updates_last_copied_image() {
+        let img = sample_image(3, 2);
+        remember_copied_image(&img);
+        assert_eq!(
+            last_copied_image().expect("记录成功后应能取到最近复制图像"),
+            img
+        );
+
+        // 空图（异常输入）会清空缓存，不返回过期图像
+        remember_copied_image(&RgbaImage::new(0, 0));
+        assert!(last_copied_image().is_none());
+    }
+
+    /// 真实剪贴板写入后应更新进程内缓存；默认忽略（会改动系统剪贴板）。
+    #[test]
+    #[ignore]
+    fn live_write_sets_last_copied_image() {
+        let img = sample_image(8, 6);
+        write_image_to_clipboard(&img).expect("写入系统剪贴板失败");
+        assert_eq!(last_copied_image().expect("写入成功后缓存应可用"), img);
+    }
+
+    fn test_temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "flashcap_clipboard_test_{}_{}",
+            std::process::id(),
+            tag
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("创建测试临时目录失败");
+        dir
     }
 }

@@ -150,10 +150,15 @@ impl HistoryStore {
     }
 
     pub fn load_image(&self, entry: &HistoryEntry) -> Result<RgbaImage, String> {
-        let path = self.root_dir.join(&entry.image_file);
+        let path = self.image_path(entry);
         image::open(&path)
             .map(|d| d.to_rgba8())
             .map_err(|e| format!("读取历史图片失败: {e}"))
+    }
+
+    /// 历史截图快照在磁盘上的完整路径（用于在文件管理器中定位/打开所在文件夹）。
+    pub fn image_path(&self, entry: &HistoryEntry) -> PathBuf {
+        self.root_dir.join(&entry.image_file)
     }
 
     pub fn move_to_trash(&mut self, id: u64) {

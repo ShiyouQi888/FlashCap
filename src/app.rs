@@ -4,14 +4,17 @@ use crate::core::annotation::{
 use crate::core::config::{AppConfig, RecordFormat};
 use crate::core::history::{HistorySource, HistoryStore};
 use crate::core::recorder::{RecordEvent, RecordOptions, RecordRegion, RecorderHandle};
+use crate::core::recordings::RecordingStore;
 use crate::core::rasterizer::{rasterize_capture_with_watermark, save_image_to_file};
 use crate::core::state::{AppCommand, CaptureMode, CaptureSession, ToolStyle};
 use crate::platform::capture::{capture_desktop_snapshot, monitor_region_at_cursor};
-use crate::platform::clipboard::{read_image_from_clipboard, write_image_to_clipboard};
+use crate::platform::clipboard::{
+    last_copied_image, read_image_from_clipboard, write_image_to_clipboard,
+};
+use crate::platform::startup::relaunch_elevated;
 use crate::platform::windows_util::SingleInstanceGuard;
 use crate::ui::capture_overlay::{CaptureOverlayUi, OverlayAction, render_capture_overlay};
 use crate::ui::floating_dock::render_floating_dock;
-use crate::ui::history_win::{HistoryAction, HistoryWindowState, render_history_window};
 use crate::ui::ocr_win::{OcrAction, OcrWindowState, render_ocr_window};
 use crate::ui::pin_window::{
     MAX_PIN_WINDOWS, PinAction, PinGroup, PinItem, disable_all_click_through, render_pin_windows,
@@ -20,12 +23,12 @@ use crate::ui::scroll_win::{
     ScrollAction, ScrollCaptureSession, render_scroll_capture_ui, step_scroll_capture_logic,
 };
 use crate::ui::record_win::{
-    RecordControlAction, RecordScopeChoice, RecordSetupAction, render_record_control_bar,
-    render_record_countdown, render_record_setup,
+    RecordControlAction, RecordScopeChoice, RecordSetupAction, RecordSetupInfo,
+    render_record_control_bar, render_record_countdown, render_record_setup,
 };
-use crate::ui::settings_win::render_settings_window;
+use crate::ui::settings_win::{SettingsUiState, render_settings_window};
 use crate::ui::theme::setup_fonts_and_style;
-use crate::ui::tray::TrayAndHotkeyService;
+use crate::ui::tray::{TrayAndHotkeyService, set_hotkeys_suppressed};
 use eframe::egui;
 use egui::ViewportCommand;
 use image::RgbaImage;
@@ -33,6 +36,18 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
+
+/// 读取剪贴板图像；若系统剪贴板里的图像不可用（例如 RDP 会话被替换成临时文件格式），
+/// 回退到 FlashCap 最近一次复制的图像。返回 `(图像, 是否使用了最近复制兜底)`。
+fn read_clipboard_image_with_fallback() -> Result<(RgbaImage, bool), String> {
+    match read_image_from_clipboard() {
+        Ok(img) => Ok((img, false)),
+        Err(system_err) => match last_copied_image() {
+            Some(img) => Ok((img, true)),
+            None => Err(system_err),
+        },
+    }
+}
 
 /// 覆盖层关闭后待弹出的「另存为」任务（下一帧再弹出，避免被置顶的全屏覆盖层遮挡）
 struct PendingSaveAs {
@@ -49,7 +64,8 @@ struct SaveDialogOutcome {
 }
 
 pub struct FlashCapApp {
-    _single_instance: SingleInstanceGuard,
+    /// 单实例锁；管理员重启时需先释放锁再启动新进程，故用 Option 保存。
+    _single_instance: Option<SingleInstanceGuard>,
     config: AppConfig,
     cmd_rx: Receiver<AppCommand>,
     cmd_tx: Sender<AppCommand>,
@@ -59,6 +75,13 @@ pub struct FlashCapApp {
     dock_hidden_for_capture: bool,
     pins_hidden_for_capture: bool,
     settings_open: bool,
+    settings_ui: SettingsUiState,
+    /// 打开设置前悬浮条可见时置位，关闭设置后恢复，避免工具条遮挡设置页。
+    dock_restore_after_settings: bool,
+    /// 录制倒计时/录制期间临时隐藏悬浮条，结束后恢复。
+    dock_hidden_for_record: bool,
+    /// 录制倒计时/录制期间临时隐藏贴图（遵循截图前的隐藏设置）。
+    pins_hidden_for_record: bool,
 
     capture_session: Option<CaptureSession>,
     overlay_ui: CaptureOverlayUi,
@@ -73,7 +96,7 @@ pub struct FlashCapApp {
     scroll_session: Option<ScrollCaptureSession>,
     ocr_win: OcrWindowState,
     history_store: HistoryStore,
-    history_win: HistoryWindowState,
+    recording_store: RecordingStore,
 
     pins: Vec<PinItem>,
     pin_groups: Vec<PinGroup>,
@@ -99,6 +122,7 @@ impl FlashCapApp {
         cc: &eframe::CreationContext<'_>,
         single_instance: SingleInstanceGuard,
         config: AppConfig,
+        open_settings_on_start: bool,
     ) -> Self {
         setup_fonts_and_style(&cc.egui_ctx);
 
@@ -106,16 +130,32 @@ impl FlashCapApp {
         let tray_service =
             TrayAndHotkeyService::init(&config.hotkeys, cmd_tx.clone(), cc.egui_ctx.clone());
 
-        let dock_visible = config.ui.show_dock_on_startup;
+        let mut dock_visible = config.ui.show_dock_on_startup;
+        let mut settings_open = false;
+        let mut settings_ui = SettingsUiState::default();
+        let mut dock_restore_after_settings = false;
+        if open_settings_on_start {
+            settings_ui.prepare_open_system(&config);
+            settings_open = true;
+            if dock_visible {
+                dock_visible = false;
+                dock_restore_after_settings = true;
+            }
+        }
         let ocr_win = OcrWindowState::new(&config.ocr.preferred_language);
         let history_store = HistoryStore::load_default();
+        let recording_store = RecordingStore::load_default();
 
         Self {
-            _single_instance: single_instance,
+            _single_instance: Some(single_instance),
             dock_visible,
             dock_hidden_for_capture: false,
             pins_hidden_for_capture: false,
-            settings_open: false,
+            settings_open,
+            settings_ui,
+            dock_restore_after_settings,
+            dock_hidden_for_record: false,
+            pins_hidden_for_record: false,
             config,
             cmd_rx,
             cmd_tx,
@@ -129,7 +169,7 @@ impl FlashCapApp {
             scroll_session: None,
             ocr_win,
             history_store,
-            history_win: HistoryWindowState::default(),
+            recording_store,
             pins: Vec::new(),
             pin_groups: Vec::new(),
             next_pin_id: 1,
@@ -154,6 +194,26 @@ impl FlashCapApp {
     fn record_output_path(&self, format: RecordFormat) -> std::path::PathBuf {
         let base = self.config.generate_save_path(None);
         base.with_extension(format.extension())
+    }
+
+    /// 录制开始前收起本应用的工具条/贴图，避免它们被录进画面（遵循截图前的隐藏设置）。
+    fn hide_windows_for_recording(&mut self) {
+        if self.config.capture.hide_dock_before_capture && self.dock_visible {
+            self.dock_visible = false;
+            self.dock_hidden_for_record = true;
+        }
+        if self.config.capture.hide_pins_before_capture && !self.pins.is_empty() {
+            self.pins_hidden_for_record = true;
+        }
+    }
+
+    /// 录制取消、失败或结束后恢复此前由录制临时隐藏的窗口。
+    fn restore_windows_after_recording(&mut self) {
+        if self.dock_hidden_for_record {
+            self.dock_hidden_for_record = false;
+            self.dock_visible = true;
+        }
+        self.pins_hidden_for_record = false;
     }
 
     /// 依据范围选择，准备录制参数并进入 3 秒倒计时
@@ -200,6 +260,17 @@ impl FlashCapApp {
             output_path: self.record_output_path(format),
             max_duration_secs: max_secs,
         };
+        // 开始倒计时即收起设置中心与本应用工具条，避免录制画面里出现 FlashCap 自己的界面。
+        self.record_setup_open = false;
+        if self.settings_open {
+            self.settings_ui.stop_media_playback();
+            self.settings_open = false;
+            if self.dock_restore_after_settings {
+                self.dock_restore_after_settings = false;
+                self.dock_visible = true;
+            }
+        }
+        self.hide_windows_for_recording();
         self.pending_record = Some((opts, Instant::now() + Duration::from_secs(3)));
         self.set_toast("录制将在 3 秒后开始，可点击倒计时窗口取消");
     }
@@ -220,7 +291,10 @@ impl FlashCapApp {
                 self.recorder = Some(handle);
                 self.set_toast("已开始屏幕录制，悬浮控制条可暂停或结束");
             }
-            Err(e) => self.set_toast(e),
+            Err(e) => {
+                self.restore_windows_after_recording();
+                self.set_toast(e);
+            }
         }
     }
 
@@ -253,6 +327,20 @@ impl FlashCapApp {
                         path.display()
                     ));
                     tracing::info!("录制完成 path={} frames={} bytes={}", path.display(), frames, bytes);
+                    let fps = if self.config.record.format == RecordFormat::Gif {
+                        self.config.record.fps.min(20)
+                    } else {
+                        self.config.record.fps
+                    }
+                    .max(1);
+                    let duration = if self.record_elapsed > 0.1 {
+                        self.record_elapsed
+                    } else {
+                        frames as f32 / fps as f32
+                    };
+                    if let Err(e) = self.recording_store.record_file(&path, frames, duration) {
+                        tracing::warn!("写入录屏文件索引失败: {e}");
+                    }
                     finished = true;
                     saw_terminal = true;
                 }
@@ -271,6 +359,7 @@ impl FlashCapApp {
                 rec.join();
             }
             self.record_region = None;
+            self.restore_windows_after_recording();
         }
     }
 
@@ -530,31 +619,124 @@ impl FlashCapApp {
                 AppCommand::RecordCurrentMonitor => {
                     self.start_monitor_recording();
                 }
-                AppCommand::PinFromClipboard => match read_image_from_clipboard() {
-                    Ok(img) => {
+                AppCommand::PinFromClipboard => match read_clipboard_image_with_fallback() {
+                    Ok((img, fallback)) => {
                         self.record_history(&img, HistorySource::Pin);
-                        self.add_pin_image("剪贴板贴图", img, None);
+                        self.add_pin_image("钉图", img, None);
+                        self.set_toast(if fallback {
+                            "系统剪贴板无图像，已使用 FlashCap 最近一次复制的图像钉图"
+                        } else {
+                            "已钉图到屏幕"
+                        });
                     }
                     Err(e) => {
                         self.set_toast(e);
                     }
                 },
-                AppCommand::PasteToEditor => match read_image_from_clipboard() {
-                    Ok(img) => {
+                AppCommand::PasteToEditor => match read_clipboard_image_with_fallback() {
+                    Ok((img, fallback)) => {
                         self.close_capture_session();
                         self.open_editor_with_image(img, CaptureMode::RegionOrWindow);
-                        self.set_toast("已从剪贴板粘贴图像，可开始标注");
+                        self.set_toast(if fallback {
+                            "系统剪贴板无图像，已使用最近一次复制的图像进入编辑"
+                        } else {
+                            "已从剪贴板粘贴图像，可开始标注"
+                        });
                     }
                     Err(e) => self.set_toast(e),
                 },
                 AppCommand::ToggleDock => {
-                    self.dock_visible = !self.dock_visible;
+                    if self.recorder.is_some() || self.pending_record.is_some() {
+                        self.set_toast("录制中暂不可切换悬浮小窗口");
+                    } else if self.settings_open {
+                        // 悬浮条与设置页互斥：呼出悬浮条时一并收起设置页，避免非置顶设置页被盖住。
+                        self.settings_ui.stop_media_playback();
+                        self.settings_open = false;
+                        self.dock_restore_after_settings = false;
+                        self.dock_visible = true;
+                        self.set_toast("已收起设置并显示悬浮小窗口");
+                    } else {
+                        self.dock_visible = !self.dock_visible;
+                    }
                 }
                 AppCommand::OpenSettings => {
-                    self.settings_open = true;
+                    if self.recorder.is_some() || self.pending_record.is_some() {
+                        self.set_toast("录制中暂不可打开设置");
+                    } else if self.settings_open {
+                        self.record_setup_open = false;
+                        self.settings_ui.request_focus();
+                    } else {
+                        // 范围选择窗是置顶窗口；从托盘/悬浮条打开设置时让它让位。
+                        self.record_setup_open = false;
+                        self.settings_ui.prepare_open(&self.config);
+                        if self.dock_visible {
+                            // 悬浮条是置顶窗口，若保留会遮住设置页顶部与右上角控件。
+                            self.dock_visible = false;
+                            self.dock_restore_after_settings = true;
+                        }
+                        self.settings_open = true;
+                    }
                 }
-                AppCommand::OpenHistory => {
-                    self.history_win.open = true;
+                AppCommand::OpenFiles => {
+                    if self.recorder.is_some() || self.pending_record.is_some() {
+                        self.set_toast("录制中暂不可打开设置");
+                    } else if self.settings_open {
+                        self.record_setup_open = false;
+                        self.settings_ui.focus_files();
+                    } else {
+                        self.record_setup_open = false;
+                        self.settings_ui.prepare_open_files(&self.config);
+                        if self.dock_visible {
+                            self.dock_visible = false;
+                            self.dock_restore_after_settings = true;
+                        }
+                        self.settings_open = true;
+                    }
+                }
+                AppCommand::RelaunchElevated => {
+                    if self.recorder.is_some() || self.pending_record.is_some() {
+                        self.settings_ui.set_system_notice(
+                            "录制进行中，暂不可以管理员身份重启".to_string(),
+                            true,
+                        );
+                    } else {
+                        self.settings_ui.stop_media_playback();
+                        let _ = self.config.save();
+                        self.record_setup_open = false;
+                        // 先释放单实例锁，再拉起管理员进程；否则新进程会因旧锁已存在而直接退出。
+                        let guard = self._single_instance.take();
+                        drop(guard);
+                        match relaunch_elevated() {
+                            Ok(()) => {
+                                ctx.send_viewport_cmd(ViewportCommand::Close);
+                            }
+                            Err(e) => {
+                                self._single_instance = SingleInstanceGuard::try_acquire().ok();
+                                self.settings_ui.set_system_notice(
+                                    format!("无法以管理员身份重启：{e}"),
+                                    true,
+                                );
+                            }
+                        }
+                    }
+                }
+                AppCommand::EditImage(img) => {
+                    // 重新编辑：收起设置页并恢复悬浮条，再进入全屏标注编辑。
+                    self.close_capture_session();
+                    self.settings_ui.stop_media_playback();
+                    self.settings_open = false;
+                    if self.dock_restore_after_settings {
+                        self.dock_restore_after_settings = false;
+                        self.dock_visible = true;
+                    }
+                    self.open_editor_with_image(img, CaptureMode::RegionOrWindow);
+                }
+                AppCommand::PinImage(img) => {
+                    self.add_pin_image("文件管理贴图", img, None);
+                }
+                AppCommand::RunOcrOnImage(img) => {
+                    self.ocr_win.language = self.config.ocr.preferred_language.clone();
+                    self.ocr_win.open_for_image(ctx, img, false);
                 }
                 AppCommand::ReloadHotkeys => {
                     self.tray_service.reload_hotkeys(&self.config.hotkeys);
@@ -743,6 +925,9 @@ impl eframe::App for FlashCapApp {
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_commands(ctx);
+        // 根窗口隐藏（悬浮条关闭）时 ui() 不会运行；在 logic() 同步热键抑制状态，
+        // 避免关闭设置页后全局热键一直处于被抑制状态。
+        set_hotkeys_suppressed(self.settings_open);
 
         // 轮询后台「另存为」对话框结果（非阻塞，避免主线程卡在模态循环里）
         if let Some(rx) = &self.save_dialog_rx {
@@ -795,7 +980,6 @@ impl eframe::App for FlashCapApp {
                 || !self.pins.is_empty()
                 || self.settings_open
                 || self.ocr_win.open
-                || self.history_win.open
                 || self.record_setup_open
                 || self.pending_record.is_some()
                 || self.recorder.is_some()
@@ -808,6 +992,8 @@ impl eframe::App for FlashCapApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // 设置页打开期间暂停全局热键，避免在快捷键输入框中按键时触发截图/录制。
+        set_hotkeys_suppressed(self.settings_open);
 
         if ctx.input(|i| i.viewport().close_requested()) && self.dock_visible {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -833,7 +1019,28 @@ impl eframe::App for FlashCapApp {
         // 1b. 录制范围选择面板（v1.2）
         if self.record_setup_open {
             let fmt_label = self.config.record.format.display_name();
-            if let Some(action) = render_record_setup(&ctx, &mut self.record_setup_open, self.config.record.fps, fmt_label) {
+            let fmt_ext = self.config.record.format.extension();
+            let effective_fps = if self.config.record.format == RecordFormat::Gif {
+                self.config.record.fps.min(20)
+            } else {
+                self.config.record.fps
+            };
+            let max_duration_secs = if self.config.record.format == RecordFormat::Gif {
+                self.config.record.gif_max_duration_secs
+            } else {
+                self.config.record.max_duration_secs
+            };
+            let info = RecordSetupInfo {
+                format_label: fmt_label,
+                format_ext: fmt_ext,
+                fps: effective_fps,
+                max_duration_secs,
+                save_dir: self.config.save.default_dir.as_path(),
+                hotkey: self.config.hotkeys.screen_record.as_str(),
+            };
+            if let Some(action) =
+                render_record_setup(&ctx, &mut self.record_setup_open, &info)
+            {
                 match action {
                     RecordSetupAction::Start(RecordScopeChoice::Selection) => {
                         // 进入录制范围选择覆盖层：单击窗口或拖动框选区域后直接开始录制
@@ -841,6 +1048,20 @@ impl eframe::App for FlashCapApp {
                     }
                     RecordSetupAction::Start(scope) => self.prepare_record(scope, None),
                     RecordSetupAction::Cancel => {}
+                    RecordSetupAction::OpenSettings => {
+                        // 从范围选择窗跳到设置中心「屏幕录制」页调整参数。
+                        self.record_setup_open = false;
+                        if self.settings_open {
+                            self.settings_ui.focus_record();
+                        } else {
+                            self.settings_ui.prepare_open_record(&self.config);
+                            if self.dock_visible {
+                                self.dock_visible = false;
+                                self.dock_restore_after_settings = true;
+                            }
+                            self.settings_open = true;
+                        }
+                    }
                 }
             }
         }
@@ -848,12 +1069,14 @@ impl eframe::App for FlashCapApp {
         // 1c. 录制倒计时（v1.2）
         if let Some((opts, start_at)) = &self.pending_record {
             let secs_left = start_at.saturating_duration_since(Instant::now()).as_secs_f32();
+            let record_region = opts.region;
             if secs_left <= 0.0 {
                 let opts = opts.clone();
                 self.pending_record = None;
                 self.launch_recorder(opts);
-            } else if render_record_countdown(&ctx, secs_left) {
+            } else if render_record_countdown(&ctx, secs_left, Some(record_region)) {
                 self.pending_record = None;
+                self.restore_windows_after_recording();
                 self.set_toast("已取消录制");
             }
         }
@@ -887,6 +1110,11 @@ impl eframe::App for FlashCapApp {
                         }
                     }
                 }
+                // 控制条必须悬浮在录制区域上方；创建后的当帧立即设置窗口亲和性，
+                // 让它从一开始就被排除在 GDI 录屏画面之外。
+                let _ = crate::platform::windows_util::exclude_window_from_capture(
+                    "FlashCap 录制控制",
+                );
             }
         }
 
@@ -914,6 +1142,17 @@ impl eframe::App for FlashCapApp {
                 }
                 Some(ScrollAction::FinishCopy(img)) => {
                     self.scroll_session = None;
+                    // 与设置页「导出水印」保持一致：滚动长图直接复制也叠加水印。
+                    let img = if self.config.watermark.enabled {
+                        rasterize_capture_with_watermark(
+                            &img,
+                            PixelRect::new(0.0, 0.0, img.width() as f32, img.height() as f32),
+                            &[],
+                            Some(&self.config.watermark),
+                        )
+                    } else {
+                        img
+                    };
                     self.record_history(&img, HistorySource::ScrollLong);
                     match write_image_to_clipboard(&img) {
                         Ok(()) => self.set_toast("滚动长截图已复制到剪贴板"),
@@ -927,7 +1166,7 @@ impl eframe::App for FlashCapApp {
         }
 
         // 4. 独立多贴图置顶与叠放卡片分组
-        let pins_visible = !self.pins_hidden_for_capture;
+        let pins_visible = !(self.pins_hidden_for_capture || self.pins_hidden_for_record);
         if let Some(pin_action) = render_pin_windows(
             &ctx,
             &mut self.pins,
@@ -1005,38 +1244,30 @@ impl eframe::App for FlashCapApp {
             }
         }
 
-        // 6. 历史记录与回收站窗口
-        if let Some(hist_act) = render_history_window(
-            &ctx,
-            &mut self.history_win,
-            &mut self.history_store,
-            &self.config,
-        ) {
-            match hist_act {
-                HistoryAction::ReEdit(img) => {
-                    self.close_capture_session();
-                    self.open_editor_with_image(img, CaptureMode::RegionOrWindow);
-                }
-                HistoryAction::Pin(img) => {
-                    self.add_pin_image("历史贴图", img, None);
-                }
-                HistoryAction::RunOcr(img) => {
-                    self.ocr_win.language = self.config.ocr.preferred_language.clone();
-                    self.ocr_win.open_for_image(&ctx, img, false);
-                }
-                HistoryAction::Toast(msg) => {
-                    self.set_toast(msg);
-                }
-            }
-        }
-
-        // 7. 设置中心窗口
+        // 6. 设置中心窗口（历史截图与录屏已统一到「文件管理」页）
+        let settings_was_open = self.settings_open;
         render_settings_window(
             &ctx,
             &mut self.settings_open,
+            &mut self.settings_ui,
             &mut self.config,
             &self.tray_service.hotkey_statuses,
+            &mut self.history_store,
+            &mut self.recording_store,
             &self.cmd_tx,
         );
+        if settings_was_open && !self.settings_open {
+            // 关闭设置页时（无论悬浮条是否恢复）都要停止内置播放并解除热键抑制。
+            // 悬浮条原本隐藏时根窗口不会进入下一帧 ui()，这里显式恢复热键并请求一帧。
+            self.settings_ui.stop_media_playback();
+            set_hotkeys_suppressed(false);
+            ctx.request_repaint();
+            if self.dock_restore_after_settings {
+                self.dock_restore_after_settings = false;
+                self.dock_visible = true;
+                ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+            }
+        }
     }
 }

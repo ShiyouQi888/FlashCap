@@ -109,7 +109,14 @@ pub enum AppCommand {
     PasteToEditor,
     ToggleDock,
     OpenSettings,
-    OpenHistory,
+    /// 打开设置中心「文件管理」页
+    OpenFiles,
+    /// 以管理员身份重启本程序（UAC）；由设置中心「运行权限」触发
+    RelaunchElevated,
+    /// 文件管理中的图像操作：进入标注编辑 / 贴图 / OCR
+    EditImage(RgbaImage),
+    PinImage(RgbaImage),
+    RunOcrOnImage(RgbaImage),
     ReloadHotkeys,
     DisablePinClickThrough,
     Quit,

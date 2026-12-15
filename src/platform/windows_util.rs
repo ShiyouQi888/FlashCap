@@ -25,9 +25,17 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
 };
 #[cfg(windows)]
-use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, GetCursorPos, SetCursorPos, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+};
 #[cfg(windows)]
 use windows::core::PCWSTR;
+#[cfg(windows)]
+use windows::Win32::UI::Shell::ShellExecuteW;
+#[cfg(windows)]
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+#[cfg(windows)]
+use windows::core::HSTRING;
 
 pub struct SingleInstanceGuard {
     #[cfg(windows)]
@@ -311,4 +319,58 @@ pub fn find_system_cjk_font_bytes() -> Option<Vec<u8>> {
         }
     }
     None
+}
+
+/// 用系统默认程序打开文件或文件夹（如默认播放器、资源管理器）。
+pub fn open_path_in_system(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err(format!("文件或文件夹不存在：{}", path.display()));
+    }
+    #[cfg(windows)]
+    {
+        let target = HSTRING::from(path.to_string_lossy().as_ref());
+        let verb = HSTRING::from("open");
+        let result = unsafe {
+            ShellExecuteW(None, &verb, &target, None, None, SW_SHOWNORMAL)
+        };
+        if result.0 as isize > 32 {
+            Ok(())
+        } else {
+            Err(format!("无法用系统程序打开：{}", path.display()))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        std::process::Command::new(opener)
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("无法用系统程序打开：{e}"))
+    }
+}
+
+/// 让指定标题的顶层窗口不出现在屏幕捕获 / 录屏画面中（Windows 10 2004+）。
+///
+/// 用于录制控制条：它必须悬浮在录制区域上方，但不应被自己录进画面。
+/// 失败（旧系统 / 窗口尚未创建）时返回 false，由调用方按帧重试。
+pub fn exclude_window_from_capture(title: &str) -> bool {
+    #[cfg(windows)]
+    {
+        let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let Ok(hwnd) = FindWindowW(None, PCWSTR(wide.as_ptr())) else {
+                return false;
+            };
+            if hwnd.0.is_null() {
+                return false;
+            }
+            SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok()
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = title;
+        false
+    }
 }

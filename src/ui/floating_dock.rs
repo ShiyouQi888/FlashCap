@@ -89,7 +89,7 @@ pub fn render_floating_dock(
                 if icon_button(
                     ui,
                     Icon::Pin,
-                    &format!("剪贴板图像置顶 ({})", config.hotkeys.pin_clipboard),
+                    &format!("钉图：将剪贴板图像置顶 ({})", config.hotkeys.pin_clipboard),
                     false,
                 )
                 .clicked()
@@ -109,8 +109,8 @@ pub fn render_floating_dock(
                 {
                     let _ = cmd_tx.send(AppCommand::StartRecording);
                 }
-                if icon_button(ui, Icon::History, "历史记录与回收站", false).clicked() {
-                    let _ = cmd_tx.send(AppCommand::OpenHistory);
+                if icon_button(ui, Icon::Folder, "文件管理与回收站", false).clicked() {
+                    let _ = cmd_tx.send(AppCommand::OpenFiles);
                 }
 
                 let gear_tip = if has_hotkey_conflict {

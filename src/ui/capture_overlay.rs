@@ -745,17 +745,126 @@ pub fn render_capture_overlay(
             }
 
             // 9. 底部操作提示 / Toast
-            if session.record_select && !session.selection_confirmed {
-                let hint_pos = Pos2::new(screen_rect.center().x - 230.0, screen_rect.min.y + 18.0);
-                draw_pill_label(
-                    painter,
-                    hint_pos,
-                    "录制范围选择：单击窗口直接录制，或按住拖动框选区域 · 右键 / Esc 取消",
+            // 多屏/双屏：提示与 Toast 统一以光标所在显示器为基准定位，避免跨在两屏接缝上被裁切。
+            // 显示器物理矩形 → 底图像素坐标 → 覆盖层屏幕坐标（与 to_screen 同一映射）。
+            let monitor_screen_rects: Vec<(Rect, bool)> = session
+                .monitors
+                .iter()
+                .map(|m| {
+                    let r = rect_to_screen(PixelRect::new(
+                        m.x as f32 - session.virtual_rect.x,
+                        m.y as f32 - session.virtual_rect.y,
+                        m.width as f32,
+                        m.height as f32,
+                    ));
+                    (r, m.is_primary)
+                })
+                .collect();
+            let active_rect = hover_pos
+                .and_then(|hp| {
+                    monitor_screen_rects
+                        .iter()
+                        .find(|(r, _)| r.contains(hp))
+                        .map(|(r, _)| *r)
+                })
+                .or_else(|| {
+                    monitor_screen_rects
+                        .iter()
+                        .find(|(_, primary)| *primary)
+                        .map(|(r, _)| *r)
+                })
+                .unwrap_or(screen_rect);
+            if session.record_select
+                && !session.selection_confirmed
+                && session.active_toast().is_none()
+            {
+                // 录制范围选择：顶部两行提示（标题 + 操作说明），仅做绘制，不改变交互逻辑。
+                // 有临时 Toast 时让位，避免两条提示在顶部重叠。
+                let title = "选择录制范围";
+                let hint = "单击窗口直接录制 · 拖动框选区域 · 右键或 Esc 取消";
+                let title_galley = painter.layout_no_wrap(
+                    title.to_owned(),
+                    FontId::proportional(13.0),
+                    Color32::WHITE,
+                );
+                let hint_galley = painter.layout_no_wrap(
+                    hint.to_owned(),
+                    FontId::proportional(11.5),
+                    Color32::from_rgb(186, 194, 210),
+                );
+                let title_h = title_galley.size().y;
+                let hint_h = hint_galley.size().y;
+                let dot_r = 3.4_f32;
+                let dot_gap = 6.0_f32;
+                let title_w = dot_r * 2.0 + dot_gap + title_galley.size().x;
+                let content_w = title_w.max(hint_galley.size().x);
+                let pad_x = 14.0_f32;
+                let pad_y = 9.0_f32;
+                let line_gap = 4.0_f32;
+                let pill_w = content_w + pad_x * 2.0;
+                let pill_h = title_h + line_gap + hint_h + pad_y * 2.0;
+                let margin = 12.0_f32;
+                let min_x = active_rect.min.x + margin;
+                let max_x = (active_rect.max.x - pill_w - margin).max(min_x);
+                let pill_x = (active_rect.center().x - pill_w * 0.5).clamp(min_x, max_x);
+                // 垂直方向固定在该显示器顶部 +16；仅在小屏极端情况下夹取，保证不裁切。
+                let min_y = active_rect.min.y + 8.0;
+                let max_y = (active_rect.max.y - pill_h - 8.0).max(min_y);
+                let pill_y = (active_rect.min.y + 16.0).clamp(min_y, max_y);
+                let pill_rect = Rect::from_min_size(
+                    Pos2::new(pill_x, pill_y),
+                    Vec2::new(pill_w, pill_h),
+                );
+                painter.rect_filled(
+                    pill_rect,
+                    CornerRadius::same(8),
+                    Color32::from_black_alpha(212),
+                );
+                painter.rect_stroke(
+                    pill_rect,
+                    CornerRadius::same(8),
+                    Stroke::new(1.0, Color32::from_white_alpha(38)),
+                    egui::StrokeKind::Inside,
+                );
+                let title_top = pill_rect.min.y + pad_y;
+                let dot_center = Pos2::new(
+                    pill_rect.min.x + pad_x + dot_r,
+                    title_top + title_h * 0.5,
+                );
+                painter.circle_filled(dot_center, dot_r, Color32::from_rgb(239, 68, 68));
+                painter.galley(
+                    Pos2::new(
+                        pill_rect.min.x + pad_x + dot_r * 2.0 + dot_gap,
+                        title_top,
+                    ),
+                    title_galley,
+                    Color32::WHITE,
+                );
+                painter.galley(
+                    Pos2::new(pill_rect.min.x + pad_x, title_top + title_h + line_gap),
+                    hint_galley,
+                    Color32::from_rgb(186, 194, 210),
                 );
             }
             if let Some(msg) = session.active_toast() {
-                let toast_pos = Pos2::new(screen_rect.center().x - 110.0, screen_rect.min.y + 18.0);
-                draw_pill_label(painter, toast_pos, msg);
+                // Toast 同样在光标所在显示器内水平居中、贴该显示器顶部；宽度按
+                // draw_pill_label 的字号（12px）与内边距（左右 7px×2）同步估算。
+                let toast_galley = painter.layout_no_wrap(
+                    msg.to_owned(),
+                    FontId::proportional(12.0),
+                    Color32::WHITE,
+                );
+                let toast_w = toast_galley.size().x + 14.0;
+                let toast_h = toast_galley.size().y + 6.0;
+                let toast_margin = 12.0_f32;
+                let toast_min_x = active_rect.min.x + toast_margin;
+                let toast_max_x = (active_rect.max.x - toast_w - toast_margin).max(toast_min_x);
+                let toast_x =
+                    (active_rect.center().x - toast_w * 0.5).clamp(toast_min_x, toast_max_x);
+                let toast_min_y = active_rect.min.y + 8.0;
+                let toast_max_y = (active_rect.max.y - toast_h - 8.0).max(toast_min_y);
+                let toast_y = (active_rect.min.y + 16.0).clamp(toast_min_y, toast_max_y);
+                draw_pill_label(painter, Pos2::new(toast_x, toast_y), msg);
             } else if session.has_elevated_window_warning && !session.selection_confirmed {
                 let warn_pos = Pos2::new(screen_rect.min.x + 16.0, screen_rect.min.y + 16.0);
                 draw_pill_label(
