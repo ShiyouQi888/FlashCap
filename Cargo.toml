@@ -19,6 +19,9 @@ toml = "1.2"
 directories = "6.0"
 rfd = "0.18"
 chrono = "0.4"
+openh264 = "0.9"
+mp4 = "0.14"
+gif = "0.14"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

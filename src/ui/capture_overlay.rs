@@ -75,6 +75,8 @@ pub enum OverlayAction {
     PinSelection,
     RunOcr,
     StartScrollCapture,
+    /// v1.2：录制当前框选的区域/窗口
+    RecordSelection,
 }
 
 pub fn render_capture_overlay(
@@ -595,6 +597,40 @@ pub fn render_capture_overlay(
                     let badge_pos = Pos2::new(sr.min.x.max(screen_rect.min.x + 6.0), badge_y);
                     draw_pill_label(painter, badge_pos, &badge_text);
                 }
+
+                // v1.2：悬停窗口详细信息面板（窗口识别 F-WID-01）
+                // 仅在未确认选区且悬停到窗口时展示，含标题/进程/PID/物理边界与可执行动作提示。
+                if session.selection.is_none()
+                    && session.window_detect_enabled
+                    && let Some(win_idx) = session.hovered_window
+                    && let Some(win) = session.windows.get(win_idx)
+                {
+                    let info = WindowInfoSnapshot {
+                        title: win.title.clone(),
+                        app_name: win.app_name.clone(),
+                        pid: win.pid,
+                        is_elevated: win.is_elevated,
+                        x: (session.virtual_rect.x + win.rect.x).round() as i32,
+                        y: (session.virtual_rect.y + win.rect.y).round() as i32,
+                        w: win.rect.w.round() as u32,
+                        h: win.rect.h.round() as u32,
+                        scrollable: win.rect.h > screen_rect.height(),
+                    };
+                    let anchor = Pos2::new(
+                        (sr.min.x + 12.0).min(screen_rect.max.x - 300.0).max(screen_rect.min.x + 6.0),
+                        (sr.max.y + 10.0).min(screen_rect.max.y - 170.0).max(screen_rect.min.y + 6.0),
+                    );
+                    draw_window_info_panel(painter, anchor, &info);
+
+                    // I 键：仅识别信息——把窗口元数据复制到剪贴板，不改变选区
+                    if !vp_ctx.input(|i| i.modifiers.ctrl || i.modifiers.alt)
+                        && vp_ctx.input(|i| i.key_pressed(Key::I))
+                    {
+                        let text = info.describe();
+                        vp_ctx.copy_text(text);
+                        session.set_toast("已复制窗口识别信息到剪贴板");
+                    }
+                }
             } else {
                 // 全屏半暗遮罩
                 painter.rect_filled(screen_rect, CornerRadius::ZERO, Color32::from_black_alpha(110));
@@ -871,6 +907,14 @@ fn render_floating_toolbar(
                             if ui.button("📌贴图").on_hover_text("置顶贴图 (P)").clicked() {
                                 commit_text_draft(session);
                                 action = Some(OverlayAction::PinSelection);
+                            }
+                            if ui
+                                .button("🔴录制")
+                                .on_hover_text("录制当前选区/窗口（MP4 或 GIF）")
+                                .clicked()
+                            {
+                                commit_text_draft(session);
+                                action = Some(OverlayAction::RecordSelection);
                             }
                             if ui.button("💾保存").on_hover_text("另存为 (Ctrl+S)").clicked() {
                                 commit_text_draft(session);
@@ -1593,7 +1637,7 @@ fn draw_magnifier(
     painter.text(
         Pos2::new(ox + 6.0, info_y + 16.0),
         Align2::LEFT_TOP,
-        "[C]复制色值 [W]窗口",
+        "[C]色值 [W]窗口 [I]窗口信息",
         FontId::proportional(10.5),
         Color32::from_rgb(165, 175, 195),
     );
@@ -1610,6 +1654,84 @@ fn draw_pill_label(painter: &Painter, pos: Pos2, text: &str) {
     let rect = Rect::from_min_size(pos, galley.size() + Vec2::new(14.0, 6.0));
     painter.rect_filled(rect, CornerRadius::same(6), Color32::from_black_alpha(205));
     painter.galley(pos + Vec2::new(7.0, 3.0), galley, Color32::WHITE);
+}
+
+/// 窗口识别快照（v1.2 / F-WID-01）
+struct WindowInfoSnapshot {
+    title: String,
+    app_name: String,
+    pid: u32,
+    is_elevated: bool,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    scrollable: bool,
+}
+
+impl WindowInfoSnapshot {
+    /// 生成可复制到剪贴板的窗口信息描述
+    fn describe(&self) -> String {
+        format!(
+            "标题: {}\n进程: {} (PID {})\n边界: ({}, {}) {}×{} px\n提权窗口: {}\n可滚动内容: {}",
+            self.title,
+            self.app_name,
+            self.pid,
+            self.x,
+            self.y,
+            self.w,
+            self.h,
+            if self.is_elevated { "是" } else { "否" },
+            if self.scrollable { "是（可用滚动长截图）" } else { "否" },
+        )
+    }
+}
+
+/// 悬停窗口详细信息面板（Painter 即时绘制，不抢占事件）
+fn draw_window_info_panel(painter: &Painter, pos: Pos2, info: &WindowInfoSnapshot) {
+    let title: String = info.title.chars().take(30).collect();
+    let lines = [
+        format!("窗口识别 · {}", if info.is_elevated { "[提权]" } else { "" }),
+        format!("标题: {}", if title.is_empty() { "(无标题)" } else { &title }),
+        format!("进程: {} (PID {})", info.app_name, info.pid),
+        format!("边界: ({}, {}) {}×{}", info.x, info.y, info.w, info.h),
+        format!("可滚动: {}", if info.scrollable { "是" } else { "否" }),
+        "单击=按窗口截取  S=滚动截取  I=复制信息".to_string(),
+    ];
+
+    let font = FontId::proportional(11.0);
+    let line_h = 16.0_f32;
+    let max_w = lines
+        .iter()
+        .map(|l| painter.layout_no_wrap(l.clone(), font.clone(), Color32::WHITE).rect.width())
+        .fold(0.0_f32, f32::max);
+    let panel_w = (max_w + 20.0).min(420.0);
+    let panel_h = line_h * lines.len() as f32 + 12.0;
+    let rect = Rect::from_min_size(pos, Vec2::new(panel_w, panel_h));
+
+    painter.rect_filled(rect, CornerRadius::same(8), Color32::from_black_alpha(225));
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(8),
+        Stroke::new(1.0, Color32::from_rgb(34, 211, 238)),
+        egui::StrokeKind::Outside,
+    );
+    for (i, line) in lines.iter().enumerate() {
+        let color = if i == 0 {
+            Color32::from_rgb(34, 211, 238)
+        } else if i == lines.len() - 1 {
+            Color32::from_rgb(160, 175, 200)
+        } else {
+            Color32::WHITE
+        };
+        painter.text(
+            pos + Vec2::new(10.0, 6.0 + line_h * i as f32),
+            Align2::LEFT_TOP,
+            line,
+            font.clone(),
+            color,
+        );
+    }
 }
 
 fn draw_watermark_preview(

@@ -3,8 +3,8 @@ use crate::core::state::{AppCommand, CaptureMode};
 use egui::{Color32, CornerRadius, Frame, Margin, Stroke, Vec2, ViewportCommand};
 use std::sync::mpsc::Sender;
 
-pub const DOCK_EXPANDED_SIZE: [f32; 2] = [426.0, 44.0];
-pub const DOCK_COLLAPSED_SIZE: [f32; 2] = [92.0, 40.0];
+pub const DOCK_EXPANDED_SIZE: [f32; 2] = [502.0, 44.0];
+pub const DOCK_COLLAPSED_SIZE: [f32; 2] = [132.0, 40.0];
 
 pub fn render_floating_dock(
     ui: &mut egui::Ui,
@@ -66,6 +66,14 @@ pub fn render_floating_dock(
                 }
 
                 if ui
+                    .add(egui::Button::new(egui::RichText::new("🔴").size(14.0)))
+                    .on_hover_text("屏幕录制")
+                    .clicked()
+                {
+                    let _ = cmd_tx.send(AppCommand::StartRecording);
+                }
+
+                if ui
                     .button("»")
                     .on_hover_text("展开 FlashCap 工具条")
                     .clicked()
@@ -105,6 +113,14 @@ pub fn render_floating_dock(
                     .clicked()
                 {
                     let _ = cmd_tx.send(AppCommand::PinFromClipboard);
+                }
+
+                if ui
+                    .button("🔴录制")
+                    .on_hover_text(format!("屏幕录制 ({})", config.hotkeys.screen_record))
+                    .clicked()
+                {
+                    let _ = cmd_tx.send(AppCommand::StartRecording);
                 }
 
                 if ui

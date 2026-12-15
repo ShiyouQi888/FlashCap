@@ -80,6 +80,12 @@ pub fn render_settings_window(
                                 &mut config.hotkeys.pin_clipboard,
                                 hotkey_statuses.get(3),
                             );
+                            hotkey_row(
+                                ui,
+                                "屏幕录制",
+                                &mut config.hotkeys.screen_record,
+                                hotkey_statuses.get(4),
+                            );
                         });
 
                     ui.add_space(6.0);
@@ -339,7 +345,63 @@ pub fn render_settings_window(
 
                 ui.add_space(10.0);
 
-                // 5. 外观与系统状态
+                // 5. 屏幕录制（v1.2）
+                ui.group(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.strong("屏幕录制（v1.2）");
+                    ui.add_space(4.0);
+
+                    let mut changed = false;
+                    ui.horizontal(|ui| {
+                        ui.label("默认格式:");
+                        for fmt in [crate::core::config::RecordFormat::Mp4, crate::core::config::RecordFormat::Gif] {
+                            if ui
+                                .selectable_label(config.record.format == fmt, fmt.display_name())
+                                .clicked()
+                            {
+                                config.record.format = fmt;
+                                changed = true;
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("帧率:");
+                        let mut fps = config.record.fps as i32;
+                        if ui.add(egui::Slider::new(&mut fps, 5..=30)).changed() {
+                            config.record.fps = fps as u32;
+                            changed = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("MP4 时长上限(秒):");
+                        let mut secs = config.record.max_duration_secs as i32;
+                        if ui.add(egui::Slider::new(&mut secs, 30..=900)).changed() {
+                            config.record.max_duration_secs = secs as u32;
+                            changed = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("GIF 时长上限(秒):");
+                        let mut secs = config.record.gif_max_duration_secs as i32;
+                        if ui.add(egui::Slider::new(&mut secs, 5..=60)).changed() {
+                            config.record.gif_max_duration_secs = secs as u32;
+                            changed = true;
+                        }
+                    });
+                    ui.label(
+                        egui::RichText::new("录制全程本地处理；GIF 体积较大，建议缩短时长或降低帧率。")
+                            .size(11.0)
+                            .color(Color32::GRAY),
+                    );
+
+                    if changed {
+                        let _ = config.save();
+                    }
+                });
+
+                ui.add_space(10.0);
+
+                // 6. 外观与系统状态
                 ui.group(|ui| {
                     ui.set_width(ui.available_width());
                     ui.strong("悬浮小窗口与运行状态");

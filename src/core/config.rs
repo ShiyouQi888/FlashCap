@@ -30,6 +30,29 @@ impl ImageFormatConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RecordFormat {
+    Mp4,
+    Gif,
+}
+
+impl RecordFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Mp4 => "mp4",
+            Self::Gif => "gif",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Mp4 => "MP4 视频 (H.264)",
+            Self::Gif => "GIF 动图",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HotkeyConfig {
@@ -37,6 +60,7 @@ pub struct HotkeyConfig {
     pub fullscreen_capture: String,
     pub window_capture: String,
     pub pin_clipboard: String,
+    pub screen_record: String,
 }
 
 impl Default for HotkeyConfig {
@@ -46,6 +70,27 @@ impl Default for HotkeyConfig {
             fullscreen_capture: "PrintScreen".to_string(),
             window_capture: "Alt+W".to_string(),
             pin_clipboard: "F3".to_string(),
+            screen_record: "Alt+Shift+R".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecordConfig {
+    pub fps: u32,
+    pub format: RecordFormat,
+    pub max_duration_secs: u32,
+    pub gif_max_duration_secs: u32,
+}
+
+impl Default for RecordConfig {
+    fn default() -> Self {
+        Self {
+            fps: 15,
+            format: RecordFormat::Mp4,
+            max_duration_secs: 300,
+            gif_max_duration_secs: 30,
         }
     }
 }
@@ -224,6 +269,7 @@ pub struct AppConfig {
     pub watermark: WatermarkConfig,
     pub history: HistoryConfig,
     pub ocr: OcrConfig,
+    pub record: RecordConfig,
 }
 
 impl AppConfig {
