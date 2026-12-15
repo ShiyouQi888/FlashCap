@@ -1,0 +1,47 @@
+[package]
+name = "flashcap"
+version = "0.1.0"
+edition = "2024"
+description = "FlashCap - 极速轻量、专业稳定的桌面截图与轻量录屏工具"
+
+[dependencies]
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "default_fonts", "glow", "system_fonts"] }
+egui = "0.38.0"
+xcap = "0.10.1"
+tray-icon = { version = "0.28.0", default-features = false }
+global-hotkey = "0.11.0"
+arboard = "3.7.0"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
+tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }
+ab_glyph = "0.2.33"
+serde = { version = "1.0", features = ["derive"] }
+toml = "1.2"
+directories = "6.0"
+rfd = "0.18"
+chrono = "0.4"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101.0", features = [
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_System_Com",
+    "Win32_Security",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_HiDpi",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
