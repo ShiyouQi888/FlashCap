@@ -1,0 +1,29 @@
+版权所有 (c) 2026 齐世有（ShiyouQi888）
+Copyright (c) 2026 ShiyouQi888. All Rights Reserved.
+
+本软件（FlashCap，包括其源代码、二进制程序、文档及相关资源，以下合称「本软件」）为专有软件，受著作权法律法规及国际著作权条约保护。保留所有权利。
+
+一、权利保留
+
+未经版权所有者事先书面许可，任何人不得：
+
+1. 复制、发布、传播、公开提供或以其他方式分发本软件的全部或任何部分；
+2. 修改、翻译、改编、反编译、反汇编或以其他方式创作衍生作品；
+3. 出售、出租、许可、再许可本软件，或将本软件用于任何商业目的；
+4. 移除或更改本软件中的任何版权、商标或其他权利声明。
+
+二、许可范围
+
+本仓库的公开可见性（包括在 GitHub 上的浏览、克隆与 Fork）仅为方便查看与评估，不构成对上述任何权利的授予。除本声明明确授予的权利外，不授予任何明示或暗示的许可。
+
+三、第三方组件
+
+本软件使用若干开源第三方库，各库分别遵循其自身的开源许可证（详见 `Cargo.toml` 与 `Cargo.lock`）。本许可证仅适用于 FlashCap 自有代码，不影响任何第三方组件依其原有许可证所享有的权利。
+
+四、免责声明
+
+本软件按「原样」提供，不附带任何明示或暗示的担保，包括但不限于对适销性、特定用途适用性及非侵权的保证。在任何情况下，版权所有者均不对因使用或无法使用本软件而产生的任何直接、间接、特殊或后果性损害承担责任。
+
+---
+
+This software is proprietary and proprietary-licensed. All rights reserved. No permission is granted to copy, modify, distribute, sublicense, sell, or use this software for commercial purposes without prior written consent from the copyright holder. Public visibility of this repository does not grant any license. Third-party dependencies remain under their respective open-source licenses. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
