@@ -4,7 +4,7 @@ use crate::core::annotation::{
 };
 use crate::core::config::AppConfig;
 use crate::core::state::{CaptureSession, TextDraft};
-use crate::ui::icons::{Icon, icon_button, icon_button_enabled, icon_text_button};
+use crate::ui::icons::{Icon, draw_icon};
 use egui::{
     Align2, Color32, ColorImage, CornerRadius, CursorIcon, FontId, Frame, Key, Margin, Painter,
     Pos2, Rect, Sense, Shape, Stroke, TextureHandle, TextureOptions, Vec2, ViewportBuilder,
@@ -916,304 +916,331 @@ fn commit_text_draft(session: &mut CaptureSession) {
     }
 }
 
+// ───────────────────────── 标注悬浮工具条（浅色单行，参考主流截图工具） ─────────────────────────
+
+const TB_BG: Color32 = Color32::from_rgb(250, 250, 252);
+const TB_BORDER: Color32 = Color32::from_rgb(212, 216, 226);
+const TB_FG: Color32 = Color32::from_rgb(56, 60, 70);
+const TB_FG_MUTED: Color32 = Color32::from_rgb(158, 162, 172);
+const TB_ACTIVE_BG: Color32 = Color32::from_rgb(224, 233, 252);
+const TB_ACTIVE_FG: Color32 = Color32::from_rgb(38, 94, 214);
+const TB_HOVER_BG: Color32 = Color32::from_rgb(234, 238, 245);
+const TB_PRESS_BG: Color32 = Color32::from_rgb(212, 218, 229);
+const TB_DIVIDER: Color32 = Color32::from_rgb(219, 222, 230);
+const TB_OK: Color32 = Color32::from_rgb(38, 168, 88);
+const TB_CANCEL: Color32 = Color32::from_rgb(220, 72, 72);
+
+/// 浅色工具条图标按钮：扁平线性图标，选中态淡蓝底，禁用态灰显且不接收点击。
+fn tb_icon_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    tip: &str,
+    active: bool,
+    enabled: bool,
+    size: f32,
+    tint: Option<Color32>,
+) -> egui::Response {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), sense);
+    let p = ui.painter();
+    if enabled {
+        let fill = if active {
+            TB_ACTIVE_BG
+        } else if resp.is_pointer_button_down_on() {
+            TB_PRESS_BG
+        } else if resp.hovered() {
+            TB_HOVER_BG
+        } else {
+            Color32::TRANSPARENT
+        };
+        if fill != Color32::TRANSPARENT {
+            p.rect_filled(rect, CornerRadius::same(5), fill);
+        }
+    }
+    let color = if !enabled {
+        TB_FG_MUTED
+    } else {
+        tint.unwrap_or(if active { TB_ACTIVE_FG } else { TB_FG })
+    };
+    draw_icon(
+        p,
+        Rect::from_center_size(rect.center(), Vec2::splat(size - 6.0)),
+        icon,
+        color,
+        1.7,
+    );
+    resp.on_hover_text(tip)
+}
+
+/// 细竖分隔线。
+fn tb_divider(ui: &mut egui::Ui, height: f32) {
+    ui.add_space(3.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, height), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(0), TB_DIVIDER);
+    ui.add_space(3.0);
+}
+
+/// 紧凑颜色圆点（红 / 橙 / 黄 / 绿 / 蓝 / 白 / 黑）。
+fn tb_colors(ui: &mut egui::Ui, session: &mut CaptureSession) {
+    let palette = [
+        RgbaColor::RED,
+        RgbaColor::ORANGE,
+        RgbaColor::YELLOW,
+        RgbaColor::GREEN,
+        RgbaColor::BLUE,
+        RgbaColor::WHITE,
+        RgbaColor::BLACK,
+    ];
+    for c in palette {
+        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::click());
+        let center = rect.center();
+        let p = ui.painter();
+        p.circle_filled(center, 5.0, c.to_color32());
+        if session.tool_style.color == c {
+            p.circle_stroke(center, 6.6, Stroke::new(1.5, TB_ACTIVE_FG));
+        }
+        if resp.clicked() {
+            session.tool_style.color = c;
+        }
+        resp.on_hover_text("选择标注颜色");
+    }
+}
+
+/// 三档线宽：用不同粗细的短横线表达，不占文字空间。
+fn tb_widths(ui: &mut egui::Ui, session: &mut CaptureSession) {
+    for (lbl, w) in [("细", 2.0_f32), ("中", 3.5), ("粗", 6.0)] {
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(18.0, 22.0), Sense::click());
+        let p = ui.painter();
+        let selected = (session.tool_style.stroke_width - w).abs() < 0.5;
+        if selected {
+            p.rect_filled(rect, CornerRadius::same(4), TB_ACTIVE_BG);
+        } else if resp.hovered() {
+            p.rect_filled(rect, CornerRadius::same(4), TB_HOVER_BG);
+        }
+        let y = rect.center().y;
+        p.line_segment(
+            [Pos2::new(rect.min.x + 4.0, y), Pos2::new(rect.max.x - 4.0, y)],
+            Stroke::new(w, if selected { TB_ACTIVE_FG } else { TB_FG }),
+        );
+        if resp.clicked() {
+            session.tool_style.stroke_width = w;
+        }
+        resp.on_hover_text(format!("线宽：{lbl}"));
+    }
+}
+
+/// 紧凑文字胶囊：用于字号 / 马赛克块档位等小尺寸选项。
+fn tb_text_chip(ui: &mut egui::Ui, label: &str, selected: bool, tip: &str, width: f32) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::click());
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(rect, CornerRadius::same(4), TB_ACTIVE_BG);
+    } else if resp.hovered() {
+        p.rect_filled(rect, CornerRadius::same(4), TB_HOVER_BG);
+    }
+    p.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(10.5),
+        if selected { TB_ACTIVE_FG } else { TB_FG },
+    );
+    let clicked = resp.clicked();
+    resp.on_hover_text(tip);
+    clicked
+}
+
+/// 填充开关：空心 / 带淡蓝填充的小方块。
+fn tb_fill_chip(ui: &mut egui::Ui, filled: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(rect, CornerRadius::same(5), TB_HOVER_BG);
+    }
+    let inner = rect.shrink(5.0);
+    if filled {
+        p.rect_filled(inner, CornerRadius::same(2), TB_ACTIVE_BG);
+    }
+    p.rect_stroke(
+        inner,
+        CornerRadius::same(2),
+        Stroke::new(1.6, if filled { TB_ACTIVE_FG } else { TB_FG }),
+        egui::StrokeKind::Inside,
+    );
+    let clicked = resp.clicked();
+    resp.on_hover_text("半透明填充");
+    clicked
+}
+
 fn render_floating_toolbar(
     vp_ctx: &egui::Context,
     screen_rect: Rect,
     sel_screen: Rect,
     session: &mut CaptureSession,
 ) -> Option<OverlayAction> {
-    let tb_w = 800.0_f32.min(screen_rect.width() - 16.0);
-    let tb_h = if session.watermark.enabled { 104.0 } else { 76.0 };
+    let mut action: Option<OverlayAction> = None;
+    let btn = 22.0_f32;
+    let bar_h = 34.0_f32;
+    let tb_w = 850.0_f32.min(screen_rect.width() - 16.0);
 
     let preferred_x = sel_screen.min.x.clamp(
         screen_rect.min.x + 8.0,
         (screen_rect.max.x - tb_w - 8.0).max(screen_rect.min.x + 8.0),
     );
-    let preferred_y = if sel_screen.max.y + tb_h + 12.0 <= screen_rect.max.y {
+    let preferred_y = if sel_screen.max.y + bar_h + 12.0 <= screen_rect.max.y {
         sel_screen.max.y + 8.0
-    } else if sel_screen.min.y - tb_h - 12.0 >= screen_rect.min.y {
-        sel_screen.min.y - tb_h - 8.0
+    } else if sel_screen.min.y - bar_h - 12.0 >= screen_rect.min.y {
+        sel_screen.min.y - bar_h - 8.0
     } else {
-        (sel_screen.max.y - tb_h - 10.0).max(screen_rect.min.y + 8.0)
+        (sel_screen.max.y - bar_h - 10.0).max(screen_rect.min.y + 8.0)
     };
-
-    let mut action: Option<OverlayAction> = None;
 
     egui::Area::new(egui::Id::unique("flashcap_capture_toolbar"))
         .fixed_pos(Pos2::new(preferred_x, preferred_y))
         .order(egui::Order::Foreground)
         .show(vp_ctx, |ui| {
             Frame::NONE
-                .fill(Color32::from_rgba_unmultiplied(24, 26, 33, 242))
-                .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(85, 92, 112, 230)))
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::symmetric(10, 6))
+                .fill(TB_BG)
+                .stroke(Stroke::new(1.0, TB_BORDER))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(7, 4))
                 .show(ui, |ui| {
-                    ui.vertical(|ui| {
-                        // 第一行：标注工具 + 撤销重做 + 输出操作（统一矢量图标）
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            let btn = 28.0_f32;
-                            let tools = [
-                                (AnnotationTool::Select, Icon::ToolSelect, "选择 (V)"),
-                                (AnnotationTool::Rect, Icon::ToolRect, "矩形 (R)"),
-                                (AnnotationTool::Ellipse, Icon::ToolEllipse, "椭圆 (O)"),
-                                (AnnotationTool::Arrow, Icon::ToolArrow, "箭头 (A)"),
-                                (AnnotationTool::Brush, Icon::ToolBrush, "画笔 (B)"),
-                                (AnnotationTool::Highlighter, Icon::ToolHighlighter, "荧光笔 (H)"),
-                                (AnnotationTool::Text, Icon::ToolText, "文字 (T)"),
-                                (AnnotationTool::Mosaic, Icon::ToolMosaic, "马赛克 (M)"),
-                            ];
-                            for (tool, icon, tip) in tools {
-                                let selected = session.active_tool == tool;
-                                if icon_button_enabled(ui, icon, tip, selected, true, btn).clicked() {
-                                    if session.text_draft.is_some() {
-                                        commit_text_draft(session);
-                                    }
-                                    session.active_tool = tool;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(1.0, 0.0);
+
+                        // 绘制工具（纯图标，选中淡蓝底）
+                        let tools = [
+                            (AnnotationTool::Select, Icon::ToolSelect, "选择 (V)"),
+                            (AnnotationTool::Rect, Icon::ToolRect, "矩形 (R)"),
+                            (AnnotationTool::Ellipse, Icon::ToolEllipse, "椭圆 (O)"),
+                            (AnnotationTool::Arrow, Icon::ToolArrow, "箭头 (A)"),
+                            (AnnotationTool::Brush, Icon::ToolBrush, "画笔 (B)"),
+                            (AnnotationTool::Highlighter, Icon::ToolHighlighter, "荧光笔 (H)"),
+                            (AnnotationTool::Text, Icon::ToolText, "文字 (T)"),
+                            (AnnotationTool::Mosaic, Icon::ToolMosaic, "马赛克 (M)"),
+                        ];
+                        for (tool, icon, tip) in tools {
+                            let selected = session.active_tool == tool;
+                            if tb_icon_button(ui, icon, tip, selected, true, btn, None).clicked() {
+                                if session.text_draft.is_some() {
+                                    commit_text_draft(session);
                                 }
+                                session.active_tool = tool;
                             }
+                        }
 
-                            ui.separator();
+                        tb_divider(ui, 22.0);
+                        tb_colors(ui, session);
 
-                            if icon_button_enabled(
-                                ui,
-                                Icon::Undo,
-                                "撤销 (Ctrl+Z)",
-                                false,
-                                session.annotations.undo_count() > 0,
-                                btn,
-                            )
-                            .clicked()
-                            {
-                                session.annotations.undo();
-                            }
-                            if icon_button_enabled(
-                                ui,
-                                Icon::Redo,
-                                "重做 (Ctrl+Y)",
-                                false,
-                                session.annotations.redo_count() > 0,
-                                btn,
-                            )
-                            .clicked()
-                            {
-                                session.annotations.redo();
-                            }
-                            if icon_button_enabled(
-                                ui,
-                                Icon::Trash,
-                                "删除选中标注 (Delete)",
-                                false,
-                                session.annotations.selected_id.is_some(),
-                                btn,
-                            )
-                            .clicked()
-                            {
-                                session.annotations.delete_selected();
-                            }
-                            if icon_button_enabled(
-                                ui,
-                                Icon::MoveUp,
-                                "上移图层",
-                                false,
-                                session.annotations.selected_id.is_some(),
-                                btn,
-                            )
-                            .clicked()
-                            {
-                                session.annotations.bring_selected_forward();
-                            }
-                            if icon_button_enabled(
-                                ui,
-                                Icon::MoveDown,
-                                "下移图层",
-                                false,
-                                session.annotations.selected_id.is_some(),
-                                btn,
-                            )
-                            .clicked()
-                            {
-                                session.annotations.send_selected_backward();
-                            }
-
-                            ui.separator();
-
-                            if icon_button(
-                                ui,
-                                Icon::Watermark,
-                                "水印开关",
-                                session.watermark.enabled,
-                            )
-                            .clicked()
-                            {
-                                session.watermark.enabled = !session.watermark.enabled;
-                            }
-                            if icon_button(ui, Icon::Ocr, "本地 OCR 文字识别", false).clicked() {
-                                commit_text_draft(session);
-                                action = Some(OverlayAction::RunOcr);
-                            }
-                            if icon_button(ui, Icon::Scroll, "滚动长截图 (S)", false).clicked() {
-                                commit_text_draft(session);
-                                action = Some(OverlayAction::StartScrollCapture);
-                            }
-                            if icon_button(ui, Icon::Pin, "置顶贴图 (P)", false).clicked() {
-                                commit_text_draft(session);
-                                action = Some(OverlayAction::PinSelection);
-                            }
-                            if icon_button(
-                                ui,
-                                Icon::Record,
-                                "录制当前选区/窗口（MP4 或 GIF）",
-                                false,
-                            )
-                            .clicked()
-                            {
-                                commit_text_draft(session);
-                                action = Some(OverlayAction::RecordSelection);
-                            }
-                            if icon_button(ui, Icon::Save, "另存为 (Ctrl+S)", false).clicked() {
-                                commit_text_draft(session);
-                                action = Some(OverlayAction::SaveQuickOrDialog { quick: false });
-                            }
-                            if icon_button(ui, Icon::QuickSave, "按默认规则快速保存", false)
-                                .clicked()
-                            {
-                                commit_text_draft(session);
-                                action = Some(OverlayAction::SaveQuickOrDialog { quick: true });
-                            }
-                            if icon_text_button(ui, Icon::Copy, "复制", true)
-                                .on_hover_text("复制到剪贴板 (Ctrl+C / Enter)")
-                                .clicked()
-                            {
-                                commit_text_draft(session);
-                                action = Some(OverlayAction::CopyToClipboard);
-                            }
-                            if icon_button(ui, Icon::Close, "取消退出 (Esc)", false).clicked() {
-                                action = Some(OverlayAction::Cancel);
-                            }
-                        });
-
-                        ui.add_space(4.0);
-
-                        // 第二行：属性面板（颜色 / 线宽 / 填充 / 马赛克参数）
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            let palette = [
-                                RgbaColor::RED,
-                                RgbaColor::ORANGE,
-                                RgbaColor::YELLOW,
-                                RgbaColor::GREEN,
-                                RgbaColor::BLUE,
-                                RgbaColor::WHITE,
-                                RgbaColor::BLACK,
-                            ];
-                            for c in palette {
-                                let selected = session.tool_style.color == c;
-                                let (rect, resp) =
-                                    ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
-                                ui.painter().rect_filled(
-                                    rect,
-                                    CornerRadius::same(4),
-                                    c.to_color32(),
-                                );
-                                if selected {
-                                    ui.painter().rect_stroke(
-                                        rect.expand(1.5),
-                                        CornerRadius::same(4),
-                                        Stroke::new(2.0, Color32::WHITE),
-                                        egui::StrokeKind::Outside,
-                                    );
+                        // 当前工具的紧凑属性：随工具切换，避免常驻的第二行
+                        match session.active_tool {
+                            AnnotationTool::Mosaic => {
+                                tb_divider(ui, 22.0);
+                                let mode = if session.tool_style.mosaic_rect_mode { "框" } else { "涂" };
+                                if tb_text_chip(ui, mode, false, "切换框选/涂抹打码", 26.0) {
+                                    session.tool_style.mosaic_rect_mode = !session.tool_style.mosaic_rect_mode;
                                 }
-                                if resp.clicked() {
-                                    session.tool_style.color = c;
-                                }
-                            }
-
-                            ui.separator();
-
-                            if session.active_tool == AnnotationTool::Mosaic {
-                                ui.selectable_label(session.tool_style.mosaic_rect_mode, "框选打码")
-                                    .clicked()
-                                    .then(|| session.tool_style.mosaic_rect_mode = true);
-                                ui.selectable_label(!session.tool_style.mosaic_rect_mode, "涂抹打码")
-                                    .clicked()
-                                    .then(|| session.tool_style.mosaic_rect_mode = false);
-                                ui.separator();
                                 for (lbl, sz) in [("细", 8u32), ("中", 14), ("粗", 22)] {
-                                    if ui
-                                        .selectable_label(session.tool_style.mosaic_block_size == sz, lbl)
-                                        .clicked()
-                                    {
+                                    if tb_text_chip(
+                                        ui,
+                                        lbl,
+                                        session.tool_style.mosaic_block_size == sz,
+                                        "马赛克块大小",
+                                        20.0,
+                                    ) {
                                         session.tool_style.mosaic_block_size = sz;
                                     }
                                 }
-                            } else if session.active_tool == AnnotationTool::Text {
-                                ui.label("字号:");
+                            }
+                            AnnotationTool::Text => {
+                                tb_divider(ui, 22.0);
                                 for sz in [16.0_f32, 20.0, 28.0, 36.0] {
-                                    if ui
-                                        .selectable_label(
-                                            (session.tool_style.font_size - sz).abs() < 0.5,
-                                            format!("{}", sz as u32),
-                                        )
-                                        .clicked()
-                                    {
+                                    if tb_text_chip(
+                                        ui,
+                                        &format!("{}", sz as u32),
+                                        (session.tool_style.font_size - sz).abs() < 0.5,
+                                        "文字字号",
+                                        22.0,
+                                    ) {
                                         session.tool_style.font_size = sz;
                                     }
                                 }
-                                ui.checkbox(&mut session.tool_style.fill_enabled, "背景块");
-                            } else {
-                                ui.label("粗细:");
-                                for (lbl, w) in [("细", 2.0_f32), ("中", 3.5), ("粗", 6.0)] {
-                                    if ui
-                                        .selectable_label(
-                                            (session.tool_style.stroke_width - w).abs() < 0.5,
-                                            lbl,
-                                        )
-                                        .clicked()
-                                    {
-                                        session.tool_style.stroke_width = w;
-                                    }
-                                }
-                                if matches!(
-                                    session.active_tool,
-                                    AnnotationTool::Rect | AnnotationTool::Ellipse
-                                ) {
-                                    ui.checkbox(&mut session.tool_style.fill_enabled, "半透明填充");
+                                if tb_fill_chip(ui, session.tool_style.fill_enabled) {
+                                    session.tool_style.fill_enabled = !session.tool_style.fill_enabled;
                                 }
                             }
-                        });
-
-                        // 第三行（可选）：水印快捷参数栏
-                        if session.watermark.enabled {
-                            ui.add_space(3.0);
-                            ui.horizontal(|ui| {
-                                ui.label("水印:");
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut session.watermark.text)
-                                        .desired_width(140.0),
-                                );
-                                for pos in [
-                                    crate::core::config::WatermarkPosition::BottomRight,
-                                    crate::core::config::WatermarkPosition::TopLeft,
-                                    crate::core::config::WatermarkPosition::Tiled,
-                                ] {
-                                    if ui
-                                        .selectable_label(
-                                            session.watermark.position == pos,
-                                            pos.display_name(),
-                                        )
-                                        .clicked()
-                                    {
-                                        session.watermark.position = pos;
-                                    }
+                            AnnotationTool::Rect | AnnotationTool::Ellipse => {
+                                tb_divider(ui, 22.0);
+                                tb_widths(ui, session);
+                                if tb_fill_chip(ui, session.tool_style.fill_enabled) {
+                                    session.tool_style.fill_enabled = !session.tool_style.fill_enabled;
                                 }
-                                ui.label("透明度:");
-                                ui.add(
-                                    egui::Slider::new(&mut session.watermark.opacity, 0.08..=0.85)
-                                        .show_value(false),
-                                );
-                            });
+                            }
+                            _ => {
+                                tb_divider(ui, 22.0);
+                                tb_widths(ui, session);
+                            }
+                        }
+
+                        tb_divider(ui, 22.0);
+
+                        // 撤销 / 重做 / 删除 / 图层
+                        if tb_icon_button(ui, Icon::Undo, "撤销 (Ctrl+Z)", false, session.annotations.undo_count() > 0, btn, None).clicked() {
+                            session.annotations.undo();
+                        }
+                        if tb_icon_button(ui, Icon::Redo, "重做 (Ctrl+Y)", false, session.annotations.redo_count() > 0, btn, None).clicked() {
+                            session.annotations.redo();
+                        }
+                        if tb_icon_button(ui, Icon::Trash, "删除选中标注 (Delete)", false, session.annotations.selected_id.is_some(), btn, None).clicked() {
+                            session.annotations.delete_selected();
+                        }
+                        if tb_icon_button(ui, Icon::MoveUp, "上移图层", false, session.annotations.selected_id.is_some(), btn, None).clicked() {
+                            session.annotations.bring_selected_forward();
+                        }
+                        if tb_icon_button(ui, Icon::MoveDown, "下移图层", false, session.annotations.selected_id.is_some(), btn, None).clicked() {
+                            session.annotations.send_selected_backward();
+                        }
+
+                        tb_divider(ui, 22.0);
+
+                        // 水印 / OCR / 滚动 / 贴图 / 录制 / 保存 / 快速保存
+                        if tb_icon_button(ui, Icon::Watermark, "水印开关（详细参数在设置中心）", session.watermark.enabled, true, btn, None).clicked() {
+                            session.watermark.enabled = !session.watermark.enabled;
+                        }
+                        if tb_icon_button(ui, Icon::Ocr, "本地 OCR 文字识别", false, true, btn, None).clicked() {
+                            commit_text_draft(session);
+                            action = Some(OverlayAction::RunOcr);
+                        }
+                        if tb_icon_button(ui, Icon::Scroll, "滚动长截图 (S)", false, true, btn, None).clicked() {
+                            commit_text_draft(session);
+                            action = Some(OverlayAction::StartScrollCapture);
+                        }
+                        if tb_icon_button(ui, Icon::Pin, "置顶贴图 (P)", false, true, btn, None).clicked() {
+                            commit_text_draft(session);
+                            action = Some(OverlayAction::PinSelection);
+                        }
+                        if tb_icon_button(ui, Icon::Record, "录制当前选区/窗口（MP4 或 GIF）", false, true, btn, None).clicked() {
+                            commit_text_draft(session);
+                            action = Some(OverlayAction::RecordSelection);
+                        }
+                        if tb_icon_button(ui, Icon::Save, "另存为 (Ctrl+S)", false, true, btn, None).clicked() {
+                            commit_text_draft(session);
+                            action = Some(OverlayAction::SaveQuickOrDialog { quick: false });
+                        }
+                        if tb_icon_button(ui, Icon::QuickSave, "按默认规则快速保存", false, true, btn, None).clicked() {
+                            commit_text_draft(session);
+                            action = Some(OverlayAction::SaveQuickOrDialog { quick: true });
+                        }
+
+                        tb_divider(ui, 22.0);
+
+                        // 取消（红叉）/ 确认复制（绿勾），对齐参考图的收尾操作
+                        if tb_icon_button(ui, Icon::Close, "取消退出 (Esc)", false, true, btn, Some(TB_CANCEL)).clicked() {
+                            action = Some(OverlayAction::Cancel);
+                        }
+                        if tb_icon_button(ui, Icon::Check, "复制到剪贴板 (Ctrl+C / Enter)", false, true, btn, Some(TB_OK)).clicked() {
+                            commit_text_draft(session);
+                            action = Some(OverlayAction::CopyToClipboard);
                         }
                     });
                 });
