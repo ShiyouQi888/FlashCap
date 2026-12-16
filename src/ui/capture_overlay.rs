@@ -918,17 +918,18 @@ fn commit_text_draft(session: &mut CaptureSession) {
 
 // ───────────────────────── 标注悬浮工具条（浅色单行，参考主流截图工具） ─────────────────────────
 
-const TB_BG: Color32 = Color32::from_rgb(250, 250, 252);
-const TB_BORDER: Color32 = Color32::from_rgb(212, 216, 226);
-const TB_FG: Color32 = Color32::from_rgb(56, 60, 70);
-const TB_FG_MUTED: Color32 = Color32::from_rgb(158, 162, 172);
-const TB_ACTIVE_BG: Color32 = Color32::from_rgb(224, 233, 252);
-const TB_ACTIVE_FG: Color32 = Color32::from_rgb(38, 94, 214);
-const TB_HOVER_BG: Color32 = Color32::from_rgb(234, 238, 245);
-const TB_PRESS_BG: Color32 = Color32::from_rgb(212, 218, 229);
-const TB_DIVIDER: Color32 = Color32::from_rgb(219, 222, 230);
-const TB_OK: Color32 = Color32::from_rgb(38, 168, 88);
-const TB_CANCEL: Color32 = Color32::from_rgb(220, 72, 72);
+// Material 3 / Google 配色（白底悬浮工具条）
+const TB_BG: Color32 = Color32::from_rgb(253, 253, 254);
+const TB_BORDER: Color32 = Color32::from_rgb(218, 220, 224);
+const TB_FG: Color32 = Color32::from_rgb(60, 64, 67);
+const TB_FG_MUTED: Color32 = Color32::from_rgb(154, 160, 166);
+const TB_ACTIVE_BG: Color32 = Color32::from_rgb(211, 227, 253);
+const TB_ACTIVE_FG: Color32 = Color32::from_rgb(11, 87, 208);
+const TB_HOVER_BG: Color32 = Color32::from_rgb(241, 243, 244);
+const TB_PRESS_BG: Color32 = Color32::from_rgb(225, 227, 230);
+const TB_DIVIDER: Color32 = Color32::from_rgb(227, 229, 233);
+const TB_OK: Color32 = Color32::from_rgb(30, 142, 62);
+const TB_CANCEL: Color32 = Color32::from_rgb(217, 48, 37);
 
 /// 浅色工具条图标按钮：扁平线性图标，选中态淡蓝底，禁用态灰显且不接收点击。
 fn tb_icon_button(
@@ -944,17 +945,21 @@ fn tb_icon_button(
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), sense);
     let p = ui.painter();
     if enabled {
+        // 语义色（红叉/绿勾）在悬停/按下时用同色淡底，其余用 Material 灰底
+        let tint_fill = |alpha: u8| {
+            tint.map(|c| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha))
+        };
         let fill = if active {
             TB_ACTIVE_BG
         } else if resp.is_pointer_button_down_on() {
-            TB_PRESS_BG
+            tint_fill(46).unwrap_or(TB_PRESS_BG)
         } else if resp.hovered() {
-            TB_HOVER_BG
+            tint_fill(28).unwrap_or(TB_HOVER_BG)
         } else {
             Color32::TRANSPARENT
         };
         if fill != Color32::TRANSPARENT {
-            p.rect_filled(rect, CornerRadius::same(5), fill);
+            p.rect_filled(rect, CornerRadius::same(10), fill);
         }
     }
     let color = if !enabled {
@@ -964,7 +969,7 @@ fn tb_icon_button(
     };
     draw_icon(
         p,
-        Rect::from_center_size(rect.center(), Vec2::splat(size - 7.0)),
+        Rect::from_center_size(rect.center(), Vec2::splat(size - 8.0)),
         icon,
         color,
         2.0,
@@ -974,10 +979,10 @@ fn tb_icon_button(
 
 /// 细竖分隔线。
 fn tb_divider(ui: &mut egui::Ui, height: f32) {
-    ui.add_space(3.0);
+    ui.add_space(4.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, height), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(0), TB_DIVIDER);
-    ui.add_space(3.0);
+    ui.add_space(4.0);
 }
 
 /// 紧凑颜色圆点（红 / 橙 / 黄 / 绿 / 蓝 / 白 / 黑）。
@@ -992,12 +997,20 @@ fn tb_colors(ui: &mut egui::Ui, session: &mut CaptureSession) {
         RgbaColor::BLACK,
     ];
     for c in palette {
-        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
         let center = rect.center();
         let p = ui.painter();
-        p.circle_filled(center, 7.5, c.to_color32());
+        if resp.hovered() && session.tool_style.color != c {
+            p.circle_filled(center, 11.0, TB_HOVER_BG);
+        }
+        let swatch = c.to_color32();
+        p.circle_filled(center, 7.2, swatch);
+        // 浅色色块补一圈淡描边，避免白/黄在白底上看不清
+        if swatch.r() > 220 && swatch.g() > 220 && swatch.b() > 220 {
+            p.circle_stroke(center, 7.2, Stroke::new(1.0, Color32::from_black_alpha(38)));
+        }
         if session.tool_style.color == c {
-            p.circle_stroke(center, 9.5, Stroke::new(2.0, TB_ACTIVE_FG));
+            p.circle_stroke(center, 10.2, Stroke::new(2.0, TB_ACTIVE_FG));
         }
         if resp.clicked() {
             session.tool_style.color = c;
@@ -1009,17 +1022,17 @@ fn tb_colors(ui: &mut egui::Ui, session: &mut CaptureSession) {
 /// 三档线宽：用不同粗细的短横线表达，不占文字空间。
 fn tb_widths(ui: &mut egui::Ui, session: &mut CaptureSession) {
     for (lbl, w) in [("细", 2.0_f32), ("中", 3.5), ("粗", 6.0)] {
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(26.0, 32.0), Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(28.0, 32.0), Sense::click());
         let p = ui.painter();
         let selected = (session.tool_style.stroke_width - w).abs() < 0.5;
         if selected {
-            p.rect_filled(rect, CornerRadius::same(4), TB_ACTIVE_BG);
+            p.rect_filled(rect, CornerRadius::same(10), TB_ACTIVE_BG);
         } else if resp.hovered() {
-            p.rect_filled(rect, CornerRadius::same(4), TB_HOVER_BG);
+            p.rect_filled(rect, CornerRadius::same(10), TB_HOVER_BG);
         }
         let y = rect.center().y;
         p.line_segment(
-            [Pos2::new(rect.min.x + 6.0, y), Pos2::new(rect.max.x - 6.0, y)],
+            [Pos2::new(rect.min.x + 7.0, y), Pos2::new(rect.max.x - 7.0, y)],
             Stroke::new(w, if selected { TB_ACTIVE_FG } else { TB_FG }),
         );
         if resp.clicked() {
@@ -1034,9 +1047,9 @@ fn tb_text_chip(ui: &mut egui::Ui, label: &str, selected: bool, tip: &str, width
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
     let p = ui.painter();
     if selected {
-        p.rect_filled(rect, CornerRadius::same(4), TB_ACTIVE_BG);
+        p.rect_filled(rect, CornerRadius::same(10), TB_ACTIVE_BG);
     } else if resp.hovered() {
-        p.rect_filled(rect, CornerRadius::same(4), TB_HOVER_BG);
+        p.rect_filled(rect, CornerRadius::same(10), TB_HOVER_BG);
     }
     p.text(
         rect.center(),
@@ -1055,16 +1068,16 @@ fn tb_fill_chip(ui: &mut egui::Ui, filled: bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
     let p = ui.painter();
     if resp.hovered() {
-        p.rect_filled(rect, CornerRadius::same(5), TB_HOVER_BG);
+        p.rect_filled(rect, CornerRadius::same(10), TB_HOVER_BG);
     }
     let inner = rect.shrink(7.0);
     if filled {
-        p.rect_filled(inner, CornerRadius::same(2), TB_ACTIVE_BG);
+        p.rect_filled(inner, CornerRadius::same(4), TB_ACTIVE_BG);
     }
     p.rect_stroke(
         inner,
-        CornerRadius::same(2),
-        Stroke::new(1.6, if filled { TB_ACTIVE_FG } else { TB_FG }),
+        CornerRadius::same(4),
+        Stroke::new(2.0, if filled { TB_ACTIVE_FG } else { TB_FG }),
         egui::StrokeKind::Inside,
     );
     let clicked = resp.clicked();
@@ -1102,11 +1115,17 @@ fn render_floating_toolbar(
             Frame::NONE
                 .fill(TB_BG)
                 .stroke(Stroke::new(1.0, TB_BORDER))
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::symmetric(9, 5))
+                .shadow(egui::epaint::Shadow {
+                    offset: [0, 6],
+                    blur: 20,
+                    spread: 0,
+                    color: Color32::from_black_alpha(48),
+                })
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(Margin::symmetric(10, 6))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::new(1.0, 0.0);
+                        ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
 
                         // 绘制工具（纯图标，选中淡蓝底）
                         let tools = [
@@ -1129,15 +1148,15 @@ fn render_floating_toolbar(
                             }
                         }
 
-                        tb_divider(ui, 32.0);
+                        tb_divider(ui, 24.0);
                         tb_colors(ui, session);
 
                         // 当前工具的紧凑属性：随工具切换，避免常驻的第二行
                         match session.active_tool {
                             AnnotationTool::Mosaic => {
-                                tb_divider(ui, 32.0);
+                                tb_divider(ui, 24.0);
                                 let mode = if session.tool_style.mosaic_rect_mode { "框" } else { "涂" };
-                                if tb_text_chip(ui, mode, false, "切换框选/涂抹打码", 32.0) {
+                                if tb_text_chip(ui, mode, true, "切换框选/涂抹打码", 32.0) {
                                     session.tool_style.mosaic_rect_mode = !session.tool_style.mosaic_rect_mode;
                                 }
                                 for (lbl, sz) in [("细", 8u32), ("中", 14), ("粗", 22)] {
@@ -1153,7 +1172,7 @@ fn render_floating_toolbar(
                                 }
                             }
                             AnnotationTool::Text => {
-                                tb_divider(ui, 32.0);
+                                tb_divider(ui, 24.0);
                                 for sz in [16.0_f32, 20.0, 28.0, 36.0] {
                                     if tb_text_chip(
                                         ui,
@@ -1170,19 +1189,19 @@ fn render_floating_toolbar(
                                 }
                             }
                             AnnotationTool::Rect | AnnotationTool::Ellipse => {
-                                tb_divider(ui, 32.0);
+                                tb_divider(ui, 24.0);
                                 tb_widths(ui, session);
                                 if tb_fill_chip(ui, session.tool_style.fill_enabled) {
                                     session.tool_style.fill_enabled = !session.tool_style.fill_enabled;
                                 }
                             }
                             _ => {
-                                tb_divider(ui, 32.0);
+                                tb_divider(ui, 24.0);
                                 tb_widths(ui, session);
                             }
                         }
 
-                        tb_divider(ui, 32.0);
+                        tb_divider(ui, 24.0);
 
                         // 撤销 / 重做 / 删除 / 图层
                         if tb_icon_button(ui, Icon::Undo, "撤销 (Ctrl+Z)", false, session.annotations.undo_count() > 0, btn, None).clicked() {
@@ -1201,7 +1220,7 @@ fn render_floating_toolbar(
                             session.annotations.send_selected_backward();
                         }
 
-                        tb_divider(ui, 32.0);
+                        tb_divider(ui, 24.0);
 
                         // 水印 / OCR / 滚动 / 贴图 / 录制 / 保存 / 快速保存
                         if tb_icon_button(ui, Icon::Watermark, "水印开关（详细参数在设置中心）", session.watermark.enabled, true, btn, None).clicked() {
@@ -1232,7 +1251,7 @@ fn render_floating_toolbar(
                             action = Some(OverlayAction::SaveQuickOrDialog { quick: true });
                         }
 
-                        tb_divider(ui, 32.0);
+                        tb_divider(ui, 24.0);
 
                         // 取消（红叉）/ 确认复制（绿勾），对齐参考图的收尾操作
                         if tb_icon_button(ui, Icon::Close, "取消退出 (Esc)", false, true, btn, Some(TB_CANCEL)).clicked() {
