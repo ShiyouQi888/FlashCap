@@ -2,7 +2,7 @@ use crate::core::config::AppConfig;
 use crate::core::state::{AppCommand, CaptureMode};
 use crate::ui::icons::{Icon, draw_icon, icon_button, icon_text_button, primary_icon_button};
 use crate::ui::theme;
-use egui::{Rect, Sense, Vec2, ViewportCommand};
+use egui::{Id, Rect, Sense, Vec2, ViewportCommand};
 use std::sync::mpsc::Sender;
 
 pub const DOCK_EXPANDED_SIZE: [f32; 2] = [446.0, 44.0];
@@ -18,7 +18,6 @@ pub fn render_floating_dock(
 ) {
     let ctx = ui.ctx().clone();
     if !*dock_visible {
-        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         return;
     }
 
@@ -27,8 +26,14 @@ pub fn render_floating_dock(
     } else {
         Vec2::from(DOCK_EXPANDED_SIZE)
     };
-    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-    ctx.send_viewport_cmd(ViewportCommand::InnerSize(target_size));
+    // 仅在尺寸变化时发送 InnerSize：每帧发送会让 winit 反复 SetWindowPos/InvalidateRgn，
+    // 造成整窗持续重绘、闪烁和空转占 CPU。显示/隐藏由 App 层按状态变化统一控制。
+    let size_id = Id::unique("flashcap_dock_inner_size");
+    let last_size = ctx.data(|d| d.get_temp::<Vec2>(size_id));
+    if last_size != Some(target_size) {
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(target_size));
+        ctx.data_mut(|d| d.insert_temp(size_id, target_size));
+    }
 
     let alpha = (config.ui.dock_opacity.clamp(0.35, 1.0) * 245.0) as u8;
     let frame = theme::overlay_frame(alpha, theme::BORDER)
@@ -58,8 +63,17 @@ pub fn render_floating_dock(
                 if primary_icon_button(ui, Icon::Capture, "快速区域/窗口截图").clicked() {
                     let _ = cmd_tx.send(AppCommand::TriggerCapture(CaptureMode::RegionOrWindow));
                 }
-                if icon_button(ui, Icon::Record, "屏幕录制", false).clicked() {
+                let rec = icon_button(
+                    ui,
+                    Icon::Record,
+                    "屏幕录制：左键框选区域/窗口，右键打开范围与参数面板",
+                    false,
+                );
+                if rec.clicked() {
                     let _ = cmd_tx.send(AppCommand::StartRecording);
+                }
+                if rec.secondary_clicked() {
+                    let _ = cmd_tx.send(AppCommand::OpenRecordSetup);
                 }
                 if icon_button(ui, Icon::Expand, "展开 FlashCap 工具条", false).clicked() {
                     config.ui.dock_collapsed = false;
@@ -99,15 +113,20 @@ pub fn render_floating_dock(
                 if icon_button(ui, Icon::Paste, "从剪贴板粘贴图像并进入编辑", false).clicked() {
                     let _ = cmd_tx.send(AppCommand::PasteToEditor);
                 }
-                if icon_button(
+                let rec = icon_button(
                     ui,
                     Icon::Record,
-                    &format!("屏幕录制 ({})", config.hotkeys.screen_record),
+                    &format!(
+                        "屏幕录制 ({})：左键框选区域/窗口，右键打开范围与参数面板",
+                        config.hotkeys.screen_record
+                    ),
                     false,
-                )
-                .clicked()
-                {
+                );
+                if rec.clicked() {
                     let _ = cmd_tx.send(AppCommand::StartRecording);
+                }
+                if rec.secondary_clicked() {
+                    let _ = cmd_tx.send(AppCommand::OpenRecordSetup);
                 }
                 if icon_button(ui, Icon::Folder, "文件管理与回收站", false).clicked() {
                     let _ = cmd_tx.send(AppCommand::OpenFiles);

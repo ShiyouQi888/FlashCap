@@ -23,8 +23,8 @@ use crate::ui::scroll_win::{
     ScrollAction, ScrollCaptureSession, render_scroll_capture_ui, step_scroll_capture_logic,
 };
 use crate::ui::record_win::{
-    RecordControlAction, RecordScopeChoice, RecordSetupAction, RecordSetupInfo,
-    render_record_control_bar, render_record_countdown, render_record_setup,
+    RECORD_BORDER_TITLE, RecordControlAction, RecordScopeChoice, RecordSetupAction, RecordSetupInfo,
+    render_record_border, render_record_control_bar, render_record_countdown, render_record_setup,
 };
 use crate::ui::settings_win::{SettingsUiState, render_settings_window};
 use crate::ui::theme::setup_fonts_and_style;
@@ -72,6 +72,8 @@ pub struct FlashCapApp {
     tray_service: TrayAndHotkeyService,
 
     dock_visible: bool,
+    /// 上一次已发送给主视口的显示状态；仅在变化时发送 Visible，避免每帧重绘/闪烁。
+    dock_visible_sent: Option<bool>,
     dock_hidden_for_capture: bool,
     pins_hidden_for_capture: bool,
     settings_open: bool,
@@ -115,6 +117,10 @@ pub struct FlashCapApp {
     record_region: Option<RecordRegion>,
     record_frames: u64,
     record_elapsed: f32,
+    /// 边界框连续设置「不被捕获」失败的帧数（窗口刚创建时 HWND 尚未就绪会短暂失败）
+    record_border_exclude_failures: u8,
+    /// 系统不支持捕获排除时彻底关闭边界框，避免它被录进视频
+    record_border_suppressed: bool,
 }
 
 impl FlashCapApp {
@@ -149,6 +155,7 @@ impl FlashCapApp {
         Self {
             _single_instance: Some(single_instance),
             dock_visible,
+            dock_visible_sent: None,
             dock_hidden_for_capture: false,
             pins_hidden_for_capture: false,
             settings_open,
@@ -181,6 +188,8 @@ impl FlashCapApp {
             record_region: None,
             record_frames: 0,
             record_elapsed: 0.0,
+            record_border_exclude_failures: 0,
+            record_border_suppressed: false,
         }
     }
 
@@ -280,6 +289,26 @@ impl FlashCapApp {
         self.prepare_record(RecordScopeChoice::CurrentMonitor, None);
     }
 
+    /// 按常用视频尺寸预设，在光标所在显示器居中录制固定像素区域。
+    fn prepare_record_fixed_size(&mut self, width: u32, height: u32) {
+        let monitor = match monitor_region_at_cursor(false) {
+            Ok(m) => m,
+            Err(e) => {
+                self.set_toast(format!("无法确定录制显示器：{e}"));
+                return;
+            }
+        };
+        // 预设尺寸大于屏幕时按屏幕大小收敛，避免选区越出显示器。
+        let w = width.clamp(2, monitor.width.max(2));
+        let h = height.clamp(2, monitor.height.max(2));
+        let x = monitor.x + (monitor.width.saturating_sub(w) / 2) as i32;
+        let y = monitor.y + (monitor.height.saturating_sub(h) / 2) as i32;
+        self.prepare_record(
+            RecordScopeChoice::Selection,
+            Some(RecordRegion::new(x, y, w, h)),
+        );
+    }
+
     /// 倒计时到点后真正启动后台录制线程
     fn launch_recorder(&mut self, opts: RecordOptions) {
         let region = opts.region;
@@ -288,6 +317,8 @@ impl FlashCapApp {
                 self.record_region = Some(region);
                 self.record_frames = 0;
                 self.record_elapsed = 0.0;
+                self.record_border_exclude_failures = 0;
+                self.record_border_suppressed = false;
                 self.recorder = Some(handle);
                 self.set_toast("已开始屏幕录制，悬浮控制条可暂停或结束");
             }
@@ -610,6 +641,16 @@ impl FlashCapApp {
                     self.begin_capture(ctx, mode);
                 }
                 AppCommand::StartRecording => {
+                    if self.recorder.is_some() || self.pending_record.is_some() {
+                        self.set_toast("已有录制正在进行");
+                    } else {
+                        // 录屏主入口：直接进入跟随鼠标的范围选择覆盖层。
+                        // 悬停窗口自动高亮识别，单击窗口或拖动框选后即进入倒计时。
+                        self.record_setup_open = false;
+                        self.begin_record_capture(ctx);
+                    }
+                }
+                AppCommand::OpenRecordSetup => {
                     if self.recorder.is_some() || self.pending_record.is_some() {
                         self.set_toast("已有录制正在进行");
                     } else {
@@ -972,8 +1013,13 @@ impl eframe::App for FlashCapApp {
         }
         self.poll_recorder();
 
-        // 控制主视口显示/隐藏；当主视口隐藏但存在子视口时请求后台绘制
-        ctx.send_viewport_cmd(ViewportCommand::Visible(self.dock_visible));
+        // 控制主视口显示/隐藏：只在状态变化时发送。每帧发送 Visible / InnerSize 之类的
+        // 视口命令会触发 winit 的 SetWindowPos + InvalidateRgn，透明浮层/分组卡片每帧整窗
+        // 重绘，表现为持续闪烁与空转占 CPU。
+        if self.dock_visible_sent != Some(self.dock_visible) {
+            ctx.send_viewport_cmd(ViewportCommand::Visible(self.dock_visible));
+            self.dock_visible_sent = Some(self.dock_visible);
+        }
         if !self.dock_visible
             && (self.capture_session.is_some()
                 || self.scroll_session.is_some()
@@ -1030,11 +1076,15 @@ impl eframe::App for FlashCapApp {
             } else {
                 self.config.record.max_duration_secs
             };
+            let monitor_size = monitor_region_at_cursor(false)
+                .map(|region| (region.width, region.height))
+                .unwrap_or((1920, 1080));
             let info = RecordSetupInfo {
                 format_label: fmt_label,
                 format_ext: fmt_ext,
                 fps: effective_fps,
                 max_duration_secs,
+                monitor_size,
                 save_dir: self.config.save.default_dir.as_path(),
                 hotkey: self.config.hotkeys.screen_record.as_str(),
             };
@@ -1047,6 +1097,9 @@ impl eframe::App for FlashCapApp {
                         self.begin_record_capture(&ctx);
                     }
                     RecordSetupAction::Start(scope) => self.prepare_record(scope, None),
+                    RecordSetupAction::StartPreset { width, height } => {
+                        self.prepare_record_fixed_size(width, height);
+                    }
                     RecordSetupAction::Cancel => {}
                     RecordSetupAction::OpenSettings => {
                         // 从范围选择窗跳到设置中心「屏幕录制」页调整参数。
@@ -1115,6 +1168,21 @@ impl eframe::App for FlashCapApp {
                 let _ = crate::platform::windows_util::exclude_window_from_capture(
                     "FlashCap 录制控制",
                 );
+
+                // 区域边界框：悬浮在画面上标出录制范围，但本身绝不进入视频。
+                // 每帧重试设置窗口亲和性，覆盖窗口刚创建、HWND 尚未就绪的那一帧；
+                // 若持续失败（旧系统不支持），宁可彻底关掉边框也不让它被录进去。
+                if !self.record_border_suppressed {
+                    render_record_border(&ctx, region, paused);
+                    if crate::platform::windows_util::exclude_window_from_capture(RECORD_BORDER_TITLE) {
+                        self.record_border_exclude_failures = 0;
+                    } else if self.record_border_exclude_failures.saturating_add(1) >= 40 {
+                        self.record_border_suppressed = true;
+                        self.set_toast("系统不支持隐藏录制边框，已自动关闭边界框");
+                    } else {
+                        self.record_border_exclude_failures += 1;
+                    }
+                }
             }
         }
 
@@ -1265,6 +1333,7 @@ impl eframe::App for FlashCapApp {
             if self.dock_restore_after_settings {
                 self.dock_restore_after_settings = false;
                 self.dock_visible = true;
+                self.dock_visible_sent = Some(true);
                 ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
             }

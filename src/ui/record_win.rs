@@ -1,5 +1,5 @@
 //! 录制交互界面（v1.2 / F-REC-01）
-//! - 录制范围选择面板：卡片式选项（自定义区域/窗口、当前屏幕、所有显示器）、键盘 1/2/3、Esc 退出
+//! - 录制范围选择工作台：横向工具栏风格（范围入口 + 常用视频尺寸预设 + 底部信息条）、键盘 1/2/3、Esc 退出
 //! - 3 秒倒计时提示（可取消）
 //! - 录制中悬浮控制条（录制状态、计时、帧数/格式、暂停/继续、结束并保存）
 
@@ -27,6 +27,11 @@ pub enum RecordScopeChoice {
 pub enum RecordSetupAction {
     /// 用户选择了某类录制范围
     Start(RecordScopeChoice),
+    /// 常用视频尺寸预设：由 App 在光标所在显示器上居中创建固定尺寸录制区域并走倒计时
+    StartPreset {
+        width: u32,
+        height: u32,
+    },
     Cancel,
     /// 打开设置中心「屏幕录制」页（App 负责关闭范围窗并定位设置页）
     OpenSettings,
@@ -42,6 +47,8 @@ pub struct RecordSetupInfo<'a> {
     pub fps: u32,
     /// 当前格式的时长上限（秒）
     pub max_duration_secs: u32,
+    /// 光标所在显示器的物理像素宽高；用于过滤能完整放下的尺寸预设与窗口定位
+    pub monitor_size: (u32, u32),
     /// 默认保存目录
     pub save_dir: &'a std::path::Path,
     /// 开始录制热键；可能为空
@@ -95,6 +102,11 @@ fn ext_suffix(ext: &str) -> String {
     }
 }
 
+fn hrule(ui: &mut Ui, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(0), color);
+}
+
 /// 由主视口监视器尺寸估算居中位置（多屏原点信息不可得时退化为主屏居中）。
 fn centered_position(ctx: &egui::Context, w: f32, h: f32) -> [f32; 2] {
     let monitor = ctx
@@ -107,45 +119,228 @@ fn centered_position(ctx: &egui::Context, w: f32, h: f32) -> [f32; 2] {
     ]
 }
 
+// ───────────────────────── 常用视频尺寸预设 ─────────────────────────
+
+#[derive(Clone, Copy)]
+struct VideoPreset {
+    width: u32,
+    height: u32,
+    ratio: &'static str,
+    tag: &'static str,
+}
+
+/// 常用视频尺寸（按显示器过滤后展示；1920×1080 屏展示 4 个，4K 屏展示全部 7 个）。
+const VIDEO_PRESETS: [VideoPreset; 7] = [
+    VideoPreset {
+        width: 1920,
+        height: 1080,
+        ratio: "16:9",
+        tag: "全高清",
+    },
+    VideoPreset {
+        width: 1280,
+        height: 720,
+        ratio: "16:9",
+        tag: "高清",
+    },
+    VideoPreset {
+        width: 2560,
+        height: 1440,
+        ratio: "16:9",
+        tag: "2K",
+    },
+    VideoPreset {
+        width: 3840,
+        height: 2160,
+        ratio: "16:9",
+        tag: "4K",
+    },
+    VideoPreset {
+        width: 1440,
+        height: 1080,
+        ratio: "4:3",
+        tag: "演示",
+    },
+    VideoPreset {
+        width: 1080,
+        height: 1080,
+        ratio: "1:1",
+        tag: "方形",
+    },
+    VideoPreset {
+        width: 1080,
+        height: 1920,
+        ratio: "9:16",
+        tag: "竖屏",
+    },
+];
+
+/// 显示器尺寸缺失/异常时按 1920×1080 兜底（与常见默认桌面一致）。
+fn effective_monitor_size(monitor_size: (u32, u32)) -> (u32, u32) {
+    if monitor_size.0 >= 320 && monitor_size.1 >= 240 {
+        monitor_size
+    } else {
+        (1920, 1080)
+    }
+}
+
+/// 只保留能完整放进当前显示器的预设；若显示器过小导致一个都放不下，
+/// 再按 1280×720 / 1920×1080 兜底筛选（仍然只取放得下的）。
+fn presets_for_monitor(monitor_size: (u32, u32)) -> Vec<VideoPreset> {
+    let (mw, mh) = effective_monitor_size(monitor_size);
+    let fits = |p: &VideoPreset| p.width <= mw && p.height <= mh;
+    let list: Vec<VideoPreset> = VIDEO_PRESETS.iter().copied().filter(fits).collect();
+    if !list.is_empty() {
+        return list;
+    }
+    VIDEO_PRESETS
+        .iter()
+        .copied()
+        .filter(|p| (p.width == 1280 && p.height == 720) || (p.width == 1920 && p.height == 1080))
+        .filter(fits)
+        .collect()
+}
+
+/// 单行最多放几个预设：至少 108px 宽，宽屏可一排 7 个，窄屏自动换行。
+fn preset_columns(avail: f32, count: usize) -> usize {
+    if count == 0 {
+        return 1;
+    }
+    let max_cols = (((avail + PRESET_GAP) / (PRESET_MIN_W + PRESET_GAP)).floor() as usize).max(1);
+    count.min(max_cols)
+}
+
+fn preset_card_width(avail: f32, cols: usize) -> f32 {
+    let cols = cols.max(1);
+    ((avail - PRESET_GAP * (cols as f32 - 1.0)) / cols as f32).clamp(96.0, PRESET_MAX_W)
+}
+
 // ───────────────────────── 范围选择窗 ─────────────────────────
 
-const SETUP_W: f32 = 464.0;
-const SETUP_H: f32 = 432.0;
-const SETUP_PAD_X: i8 = 18;
-const SETUP_PAD_Y: i8 = 14;
-const SCOPE_CARD_H: f32 = 60.0;
-const SCOPE_CARD_GAP: f32 = 8.0;
+const SETUP_W: f32 = 880.0;
+const SETUP_H: f32 = 364.0;
+const SETUP_PAD_X: i8 = 20;
+const SETUP_PAD_Y: i8 = 16;
+/// 小屏自适应时的最小窗口宽度（再窄三张范围卡会放不下说明文字）。
+const SETUP_MIN_W: f32 = 760.0;
+const SETUP_MARGIN: f32 = 16.0;
+const SCOPE_CARD_H: f32 = 82.0;
+const SCOPE_CARD_GAP: f32 = 10.0;
+const PRESET_H: f32 = 60.0;
+const PRESET_GAP: f32 = 8.0;
+const PRESET_MIN_W: f32 = 108.0;
+const PRESET_MAX_W: f32 = 204.0;
+const PRESET_ROW_STEP: f32 = PRESET_H + PRESET_GAP;
 
-/// 录制启动前的范围选择面板（独立小窗）。
+/// 范围窗布局（按光标所在显示器计算并缓存到 egui 临时数据，避免每帧枚举显示器）。
+#[derive(Clone, Copy)]
+struct SetupLayout {
+    key: (u32, u32, u32),
+    win_w: f32,
+    win_h: f32,
+    pos: [f32; 2],
+}
+
+fn setup_layout_id() -> egui::Id {
+    egui::Id::unique("flashcap_record_setup_layout_v2")
+}
+
+/// 查找光标所在显示器（复用录制区域→显示器的查询逻辑；1×1 区域即光标点）。
+fn cursor_monitor_rect() -> Option<PhysicalMonitor> {
+    let (cx, cy) = crate::platform::windows_util::get_cursor_screen_pos()?;
+    query_monitor_for_region(RecordRegion::new(cx, cy, 1, 1))
+}
+
+fn compute_setup_layout(ctx: &egui::Context, info: &RecordSetupInfo<'_>, ppp: f32) -> SetupLayout {
+    let effective = effective_monitor_size(info.monitor_size);
+    let key = (effective.0, effective.1, ppp.to_bits());
+    let ctx_mon = ctx
+        .input(|i| i.viewport().monitor_size)
+        .unwrap_or(Vec2::new(1920.0, 1080.0));
+    let ctx_mon = Vec2::new(ctx_mon.x.max(320.0), ctx_mon.y.max(240.0));
+
+    // 优先把范围窗放在光标所在显示器（也是预设尺寸的过滤基准）；无法定位光标显示器时
+    // 退回 App 传入的显示器尺寸 / 主视口监视器尺寸。
+    let monitor = cursor_monitor_rect().unwrap_or_else(|| {
+        let (w, h) = if info.monitor_size.0 >= 320 && info.monitor_size.1 >= 240 {
+            info.monitor_size
+        } else {
+            (
+                (ctx_mon.x * ppp).round().max(320.0) as u32,
+                (ctx_mon.y * ppp).round().max(240.0) as u32,
+            )
+        };
+        PhysicalMonitor {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+        }
+    });
+
+    let mon_x = monitor.x as f32 / ppp;
+    let mon_y = monitor.y as f32 / ppp;
+    let mon_w = (monitor.width as f32 / ppp).max(320.0);
+    let mon_h = (monitor.height as f32 / ppp).max(240.0);
+
+    // 宽 880、高 364 为常规尺寸；显示器不够宽时收缩窗口，预设需要换行时向下增高（封顶不超屏）。
+    let win_w = SETUP_W.min((mon_w - SETUP_MARGIN).max(SETUP_MIN_W));
+    let content_w = (win_w - SETUP_PAD_X as f32 * 2.0).max(120.0);
+    let presets = presets_for_monitor(info.monitor_size);
+    let cols = preset_columns(content_w, presets.len());
+    let rows = if presets.is_empty() {
+        1
+    } else {
+        presets.len().div_ceil(cols.max(1))
+    };
+    let base_h = SETUP_H + (rows.saturating_sub(1) as f32) * PRESET_ROW_STEP;
+    let win_h = base_h.min((mon_h - SETUP_MARGIN).max(300.0));
+    let pos = [
+        mon_x + ((mon_w - win_w) * 0.5).max(0.0),
+        mon_y + ((mon_h - win_h) * 0.5).max(0.0),
+    ];
+    SetupLayout {
+        key,
+        win_w,
+        win_h,
+        pos,
+    }
+}
+
+/// 录制启动前的范围选择工作台（横向工具栏，独立小窗）。
 /// 返回 Some(action) 表示用户已做出决定；同时会把 `open` 置为 false。
 pub fn render_record_setup(
     ctx: &egui::Context,
     open: &mut bool,
     info: &RecordSetupInfo<'_>,
 ) -> Option<RecordSetupAction> {
+    let layout_id = setup_layout_id();
     if !*open {
+        // 关闭期间清掉布局缓存：下次打开重新按光标所在显示器定位。
+        ctx.data_mut(|d| d.remove::<SetupLayout>(layout_id));
         return None;
     }
 
-    let monitor = ctx
-        .input(|i| i.viewport().monitor_size)
-        .unwrap_or(Vec2::new(1920.0, 1080.0));
-    let monitor = Vec2::new(monitor.x.max(320.0), monitor.y.max(240.0));
-    // 小屏上收缩窗口并保持居中，避免超出屏幕；正常屏幕为 464×432。
-    let win_w = SETUP_W.min((monitor.x - 16.0).max(400.0));
-    let win_h = SETUP_H.min((monitor.y - 16.0).max(360.0));
-    let pos = [
-        ((monitor.x - win_w) * 0.5).max(0.0),
-        ((monitor.y - win_h) * 0.5).max(0.0),
-    ];
+    let ppp = ctx.pixels_per_point().max(1.0);
+    let effective = effective_monitor_size(info.monitor_size);
+    let expected_key = (effective.0, effective.1, ppp.to_bits());
+    let layout = match ctx.data_mut(|d| d.get_temp::<SetupLayout>(layout_id)) {
+        Some(cached) if cached.key == expected_key => cached,
+        _ => {
+            let computed = compute_setup_layout(ctx, info, ppp);
+            ctx.data_mut(|d| d.insert_temp(layout_id, computed));
+            computed
+        }
+    };
+    let presets = presets_for_monitor(info.monitor_size);
 
     let vp_id = ViewportId::from_hash_of("flashcap_record_setup");
     let builder = ViewportBuilder::default()
         .with_title("FlashCap 屏幕录制")
-        .with_inner_size([win_w, win_h])
+        .with_inner_size([layout.win_w, layout.win_h])
         .with_resizable(false)
         .with_always_on_top()
-        .with_position(pos);
+        .with_position(layout.pos);
 
     let mut action: Option<RecordSetupAction> = None;
 
@@ -185,10 +380,10 @@ pub fn render_record_setup(
             .show(vp_ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
-                // 纯文本行不需要默认 28px 的交互高度；压紧后 432px 窗口可完整容纳全部内容。
+                // 纯文本行不需要默认 28px 的交互高度；压紧后 364px 窗口可完整容纳全部内容。
                 ui.spacing_mut().interact_size.y = 20.0;
 
-                // 标题区：红色录制图标 + 标题 + 当前配置摘要 + 本地录制状态
+                // ── 顶部工具栏：录制图标 + 标题摘要 + 本地徽标 / 录制设置 / 取消 ──
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
                     let (badge, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
@@ -225,38 +420,53 @@ pub fn render_record_setup(
                         );
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icon_text_button(ui, Icon::Close, "取消", false)
+                            .on_hover_text("取消录制（Esc）")
+                            .clicked()
+                        {
+                            action = Some(RecordSetupAction::Cancel);
+                        }
+                        ui.add_space(8.0);
+                        if icon_text_button(ui, Icon::Sliders, "录制设置", false)
+                            .on_hover_text("打开设置中心「屏幕录制」页，调整格式、帧率与时长上限")
+                            .clicked()
+                        {
+                            action = Some(RecordSetupAction::OpenSettings);
+                        }
+                        ui.add_space(10.0);
                         local_badge(ui);
                     });
                 });
 
                 ui.add_space(12.0);
+                hrule(ui, theme::BORDER_SOFT);
+                ui.add_space(12.0);
 
-                // 分组标题 + 键盘提示
+                // ── 范围选择：横向三张工具卡（一键开始，无需二次确认） ──
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
                     ui.label(
                         RichText::new("选择录制范围")
-                            .size(12.3)
+                            .size(12.5)
                             .strong()
                             .color(theme::TEXT),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
-                            RichText::new("按 1 / 2 / 3 快速选择 · Esc 取消")
+                            RichText::new("按 1 / 2 / 3 一键开始 · Esc 取消")
                                 .size(10.8)
                                 .color(theme::TEXT_MUTED),
                         );
                     });
                 });
-                ui.add_space(7.0);
+                ui.add_space(8.0);
 
-                // 三个范围选项：整卡可点，图标 + 标题 + 一句说明 + 快捷键徽标
                 let choices: [(&'static str, Icon, &str, &str, RecordScopeChoice, &str); 3] = [
                     (
                         "1",
                         Icon::Region,
                         "自定义区域 / 窗口",
-                        "拖动框选任意区域，或单击窗口自动识别边界",
+                        "拖动框选区域，或单击窗口直接录制",
                         RecordScopeChoice::Selection,
                         "进入框选：拖动选择区域，单击窗口直接录制（快捷键 1）",
                     ),
@@ -272,51 +482,79 @@ pub fn render_record_setup(
                         "3",
                         Icon::Monitors,
                         "所有显示器",
-                        "将全部显示器拼接为一个宽幅画面",
+                        "拼接全部显示器为一个宽幅画面",
                         RecordScopeChoice::AllMonitors,
                         "录制全部显示器拼接画面（快捷键 3）",
                     ),
                 ];
-                for (i, (key, icon, title, desc, choice, tooltip)) in
-                    choices.into_iter().enumerate()
-                {
-                    if i > 0 {
-                        ui.add_space(SCOPE_CARD_GAP);
+                let avail = ui.available_width();
+                let scope_w = ((avail - SCOPE_CARD_GAP * 2.0) / 3.0).max(120.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(SCOPE_CARD_GAP, 0.0);
+                    for (key, icon, title, desc, choice, tooltip) in choices {
+                        if scope_tool_card(ui, scope_w, key, icon, title, desc, tooltip) {
+                            action = Some(RecordSetupAction::Start(choice));
+                        }
                     }
-                    if scope_card(ui, key, icon, title, desc, tooltip) {
-                        action = Some(RecordSetupAction::Start(choice));
+                });
+
+                ui.add_space(14.0);
+
+                // ── 常用视频尺寸：按当前显示器过滤，点击即居中录制固定区域 ──
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    ui.label(
+                        RichText::new("常用视频尺寸")
+                            .size(12.5)
+                            .strong()
+                            .color(theme::TEXT),
+                    );
+                    ui.add_space(8.0);
+                    monitor_chip(ui, effective);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new("仅显示能完整放下的尺寸 · 点击即居中录制")
+                                .size(10.6)
+                                .color(theme::TEXT_MUTED),
+                        );
+                    });
+                });
+                ui.add_space(8.0);
+
+                if presets.is_empty() {
+                    empty_presets_row(ui);
+                } else {
+                    let cols = preset_columns(avail, presets.len()).max(1);
+                    let tile_w = preset_card_width(avail, cols);
+                    for (row_idx, row) in presets.chunks(cols).enumerate() {
+                        if row_idx > 0 {
+                            ui.add_space(PRESET_GAP);
+                        }
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(PRESET_GAP, 0.0);
+                            for preset in row {
+                                if preset_tile(ui, tile_w, *preset) {
+                                    action = Some(RecordSetupAction::StartPreset {
+                                        width: preset.width,
+                                        height: preset.height,
+                                    });
+                                }
+                            }
+                        });
                     }
                 }
 
-                // 保存目录 / 热键 / 输出信息
-                ui.add_space(12.0);
-                info_panel(ui, info);
-
                 ui.add_space(12.0);
 
-                // 底部操作：录制设置（进入设置中心）与取消
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if icon_text_button(ui, Icon::Sliders, "录制设置", false)
-                        .on_hover_text("打开设置中心「屏幕录制」页，调整格式、帧率与时长上限")
-                        .clicked()
-                    {
-                        action = Some(RecordSetupAction::OpenSettings);
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if icon_text_button(ui, Icon::Close, "取消", false)
-                            .on_hover_text("取消录制（Esc）")
-                            .clicked()
-                        {
-                            action = Some(RecordSetupAction::Cancel);
-                        }
-                    });
-                });
+                // ── 底部信息条：保存目录 / 热键 / 输出格式 ──
+                info_bar(ui, info);
             });
     });
 
     if action.is_some() {
         *open = false;
+        // 本次打开结束：清掉布局缓存，下次打开按当时的光标显示器重新定位。
+        ctx.data_mut(|d| d.remove::<SetupLayout>(layout_id));
     }
     action
 }
@@ -339,22 +577,23 @@ fn local_badge(ui: &mut Ui) {
         });
 }
 
-/// 单个范围选项卡片；返回 true 表示被点击。
-fn scope_card(
+/// 范围工具卡：图标 + 标题 + 快捷键徽标 + 整行说明；返回 true 表示被点击。
+fn scope_tool_card(
     ui: &mut Ui,
+    width: f32,
     key: &'static str,
     icon: Icon,
     title: &str,
     desc: &str,
     tooltip: &str,
 ) -> bool {
-    let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), SCOPE_CARD_H));
+    let (_, rect) = ui.allocate_space(Vec2::new(width, SCOPE_CARD_H));
     let id = ui.make_persistent_id(("flashcap_record_scope", key));
     let resp = ui.interact(rect, id, Sense::click());
     let hovered = resp.hovered();
     let pressed = resp.is_pointer_button_down_on();
     let focused = resp.has_focus();
-    let cr = CornerRadius::same(10);
+    let cr = CornerRadius::same(11);
 
     {
         let p = ui.painter();
@@ -382,7 +621,7 @@ fn scope_card(
         if focused {
             p.rect_stroke(
                 rect.shrink(1.0),
-                CornerRadius::same(9),
+                CornerRadius::same(10),
                 Stroke::new(1.0, theme::ACCENT_HOVER),
                 egui::StrokeKind::Inside,
             );
@@ -390,7 +629,7 @@ fn scope_card(
 
         // 图标徽标
         let badge = Rect::from_min_size(
-            Pos2::new(rect.min.x + 14.0, rect.center().y - 16.0),
+            Pos2::new(rect.min.x + 14.0, rect.min.y + 12.0),
             Vec2::splat(32.0),
         );
         p.rect_filled(
@@ -410,26 +649,18 @@ fn scope_card(
             1.8,
         );
 
-        // 标题 + 说明
-        let text_x = rect.min.x + 56.0;
+        // 标题
         p.text(
-            Pos2::new(text_x, rect.center().y - 9.0),
+            Pos2::new(rect.min.x + 56.0, rect.min.y + 28.0),
             Align2::LEFT_CENTER,
             title,
             FontId::proportional(13.4),
             theme::TEXT,
         );
-        p.text(
-            Pos2::new(text_x, rect.center().y + 10.0),
-            Align2::LEFT_CENTER,
-            desc,
-            FontId::proportional(11.2),
-            theme::TEXT_DIM,
-        );
 
-        // 右侧快捷键徽标
+        // 右上角快捷键徽标
         let kb = Rect::from_min_size(
-            Pos2::new(rect.max.x - 14.0 - 24.0, rect.center().y - 11.0),
+            Pos2::new(rect.max.x - 14.0 - 24.0, rect.min.y + 28.0 - 11.0),
             Vec2::new(24.0, 22.0),
         );
         p.rect_filled(
@@ -465,6 +696,15 @@ fn scope_card(
                 theme::TEXT_DIM
             },
         );
+
+        // 说明（位于图标行下方，整行宽度）
+        p.text(
+            Pos2::new(rect.min.x + 14.0, rect.min.y + 52.0),
+            Align2::LEFT_TOP,
+            desc,
+            FontId::proportional(11.2),
+            theme::TEXT_DIM,
+        );
     }
 
     resp.on_hover_cursor(CursorIcon::PointingHand)
@@ -472,18 +712,147 @@ fn scope_card(
         .clicked()
 }
 
-/// 底部信息面板：保存目录（截断 + tooltip）、热键提示、输出格式与自动入库提示。
-fn info_panel(ui: &mut Ui, info: &RecordSetupInfo<'_>) {
+/// 当前显示器尺寸小标签（说明预设过滤基准）。
+fn monitor_chip(ui: &mut Ui, monitor: (u32, u32)) {
+    Frame::NONE
+        .fill(theme::BG_SURFACE)
+        .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(7, 3))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            ui.spacing_mut().interact_size.y = 14.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(11.0), Sense::hover());
+                draw_icon(
+                    ui.painter(),
+                    Rect::from_center_size(r.center(), Vec2::splat(10.0)),
+                    Icon::Monitor,
+                    theme::TEXT_MUTED,
+                    1.4,
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!("当前显示器 {}×{}", monitor.0, monitor.1))
+                        .size(10.2)
+                        .color(theme::TEXT_MUTED),
+                );
+            });
+        });
+}
+
+/// 单个尺寸预设卡片：大号尺寸 + 比例/用途说明，居中排版；返回 true 表示被点击。
+fn preset_tile(ui: &mut Ui, width: f32, preset: VideoPreset) -> bool {
+    let (_, rect) = ui.allocate_space(Vec2::new(width, PRESET_H));
+    let id = ui.make_persistent_id(("flashcap_record_preset", preset.width, preset.height));
+    let resp = ui.interact(rect, id, Sense::click());
+    let hovered = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
+    let focused = resp.has_focus();
+
+    {
+        let p = ui.painter();
+        let fill = if pressed {
+            theme::BG_PRESSED
+        } else if hovered {
+            blend(theme::BG_SURFACE, theme::ACCENT, 0.16)
+        } else {
+            theme::BG_INSET
+        };
+        p.rect_filled(rect, CornerRadius::same(9), fill);
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(9),
+            Stroke::new(
+                1.0,
+                if hovered || focused {
+                    theme::ACCENT_BORDER
+                } else {
+                    theme::BORDER_SOFT
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        if focused {
+            p.rect_stroke(
+                rect.shrink(1.0),
+                CornerRadius::same(8),
+                Stroke::new(1.0, theme::ACCENT_HOVER),
+                egui::StrokeKind::Inside,
+            );
+        }
+        p.text(
+            Pos2::new(rect.center().x, rect.center().y - 9.5),
+            Align2::CENTER_CENTER,
+            format!("{}×{}", preset.width, preset.height),
+            FontId::proportional(12.8),
+            if hovered {
+                theme::ACCENT_HOVER
+            } else {
+                theme::TEXT
+            },
+        );
+        p.text(
+            Pos2::new(rect.center().x, rect.center().y + 10.5),
+            Align2::CENTER_CENTER,
+            format!("{} · {}", preset.ratio, preset.tag),
+            FontId::proportional(10.2),
+            if hovered {
+                theme::TEXT_DIM
+            } else {
+                theme::TEXT_MUTED
+            },
+        );
+    }
+
+    let tooltip = format!(
+        "点击居中录制 {}×{}（{} · {}）；不进入框选，直接开始倒计时",
+        preset.width, preset.height, preset.ratio, preset.tag
+    );
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(tooltip)
+        .clicked()
+}
+
+/// 显示器过小、没有任何可完整放下的预设时的占位说明。
+fn empty_presets_row(ui: &mut Ui) {
+    let (rect, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), PRESET_H), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(9), theme::BG_INSET);
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(9),
+        Stroke::new(1.0, theme::BORDER_SOFT),
+        egui::StrokeKind::Inside,
+    );
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(rect.min.x + 24.0, rect.center().y),
+        Vec2::splat(14.0),
+    );
+    draw_icon(p, icon_rect, Icon::Info, theme::TEXT_MUTED, 1.5);
+    p.text(
+        Pos2::new(rect.min.x + 40.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        "当前显示器尺寸较小，暂无可完整放下的常用尺寸；请使用上方范围入口开始录制",
+        FontId::proportional(11.2),
+        theme::TEXT_DIM,
+    );
+}
+
+/// 底部信息条：保存目录（截断 + tooltip）｜热键提示｜输出格式与自动入库。
+fn info_bar(ui: &mut Ui, info: &RecordSetupInfo<'_>) {
     Frame::NONE
         .fill(theme::BG_SURFACE)
         .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
         .corner_radius(CornerRadius::same(9))
-        .inner_margin(Margin::symmetric(10, 8))
+        .inner_margin(Margin::symmetric(12, 7))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = Vec2::ZERO;
 
-            // 第 1 行：保存目录
+            let avail = ui.available_width();
             let full = info.save_dir.display().to_string();
             let empty = full.trim().is_empty();
             let shown = if empty {
@@ -491,42 +860,13 @@ fn info_panel(ui: &mut Ui, info: &RecordSetupInfo<'_>) {
             } else {
                 full.clone()
             };
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                draw_icon(
-                    ui.painter(),
-                    Rect::from_center_size(r.center(), Vec2::splat(13.0)),
-                    Icon::Folder,
-                    theme::ACCENT_HOVER,
-                    1.5,
-                );
-                ui.label(RichText::new("保存到").size(11.0).color(theme::TEXT_DIM));
-                let resp = ui.add(
-                    Label::new(RichText::new(shown.as_str()).size(11.0).color(if empty {
-                        theme::WARNING
-                    } else {
-                        theme::TEXT
-                    }))
-                    .truncate()
-                    .selectable(false),
-                );
-                let _ = resp.on_hover_text(if empty {
-                    "默认保存目录为空，将回退到程序当前工作目录；可在「录制设置 → 保存位置」中修改"
-                        .to_string()
-                } else {
-                    full
-                });
-            });
+            let path_color = if empty { theme::WARNING } else { theme::TEXT };
 
-            ui.add_space(4.0);
-
-            // 第 2 行：热键提示 + 输出格式 / 自动加入文件管理
             let hotkey = info.hotkey.trim();
             let hot_text = if hotkey.is_empty() {
-                "未设置录制热键，可在录制设置中配置".to_string()
+                "未设置录制热键".to_string()
             } else {
-                format!("热键 {hotkey} 可随时开始录制")
+                format!("热键 {hotkey}")
             };
             let ext = ext_suffix(info.format_ext);
             let out_text = if ext.is_empty() {
@@ -534,19 +874,101 @@ fn info_panel(ui: &mut Ui, info: &RecordSetupInfo<'_>) {
             } else {
                 format!("输出 {ext} · 自动加入文件管理")
             };
+
+            // 先按与绘制一致的字号量出固定元素宽度，剩余宽度留给保存路径（截断显示）。
+            let save_w = ui
+                .painter()
+                .layout_no_wrap(
+                    "保存到".to_owned(),
+                    FontId::proportional(10.8),
+                    theme::TEXT_DIM,
+                )
+                .size()
+                .x;
+            let hot_w = ui
+                .painter()
+                .layout_no_wrap(
+                    hot_text.clone(),
+                    FontId::proportional(10.8),
+                    theme::TEXT_DIM,
+                )
+                .size()
+                .x;
+            let out_w = ui
+                .painter()
+                .layout_no_wrap(
+                    out_text.clone(),
+                    FontId::proportional(10.4),
+                    theme::TEXT_MUTED,
+                )
+                .size()
+                .x;
+            let fixed =
+                13.0 + 5.0 + save_w + 6.0 + 10.0 + 1.0 + 10.0 + 13.0 + 5.0 + hot_w + 12.0 + out_w;
+            let path_w = (avail - fixed - 4.0).max(80.0);
+
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
                 draw_icon(
                     ui.painter(),
-                    Rect::from_center_size(r.center(), Vec2::splat(13.0)),
+                    Rect::from_center_size(r.center(), Vec2::splat(12.0)),
+                    Icon::Folder,
+                    theme::ACCENT_HOVER,
+                    1.5,
+                );
+                ui.add_space(5.0);
+                ui.label(RichText::new("保存到").size(10.8).color(theme::TEXT_DIM));
+                ui.add_space(6.0);
+
+                let path_resp = ui
+                    .allocate_ui_with_layout(
+                        Vec2::new(path_w, 18.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.add(
+                                Label::new(
+                                    RichText::new(shown.as_str()).size(11.0).color(path_color),
+                                )
+                                .truncate()
+                                .selectable(false),
+                            )
+                        },
+                    )
+                    .inner;
+                let _ = path_resp.on_hover_text(if empty {
+                    "默认保存目录为空，将回退到程序当前工作目录；可在「保存与导出」中修改"
+                        .to_string()
+                } else {
+                    full
+                });
+
+                ui.add_space(10.0);
+                let (vr, _) = ui.allocate_exact_size(Vec2::new(1.0, 14.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(vr, CornerRadius::same(0), theme::BORDER_SOFT);
+                ui.add_space(10.0);
+
+                let (kr, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                draw_icon(
+                    ui.painter(),
+                    Rect::from_center_size(kr.center(), Vec2::splat(12.0)),
                     Icon::Keyboard,
                     theme::ACCENT_HOVER,
                     1.5,
                 );
-                ui.label(RichText::new(hot_text).size(11.0).color(theme::TEXT_DIM));
+                ui.add_space(5.0);
+                let _ = ui
+                    .label(RichText::new(hot_text).size(10.8).color(theme::TEXT_DIM))
+                    .on_hover_text(if hotkey.is_empty() {
+                        "可在「快捷键」页设置屏幕录制热键，或从托盘/悬浮条启动录制"
+                    } else {
+                        "在「快捷键」页可修改录制热键"
+                    });
+
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(out_text).size(10.6).color(theme::TEXT_MUTED));
+                    ui.label(RichText::new(out_text).size(10.4).color(theme::TEXT_MUTED));
                 });
             });
         });
@@ -802,9 +1224,6 @@ pub fn render_record_control_bar(
 
     let mut action = None;
     ctx.show_viewport_immediate(vp_id, builder, |vp_ui, _class| {
-        vp_ui
-            .ctx()
-            .send_viewport_cmd(ViewportCommand::Visible(true));
         let frame = theme::overlay_frame(248, state_color)
             .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::symmetric(12, 6));
@@ -1017,4 +1436,215 @@ fn control_bar_position(
         y = y.max(8.0);
     }
     [x, y]
+}
+
+// ───────────────────────── 录制区域边界框 ─────────────────────────
+
+/// 边界框窗口标题。App 侧用 `SetWindowDisplayAffinity` 按标题查找 HWND，二者必须一致。
+pub const RECORD_BORDER_TITLE: &str = "FlashCap 录制边框";
+
+/// 边界框在录制区域四周外扩的逻辑像素（给 2px 描边与角标留视觉呼吸空间）。
+const BORDER_PAD: f32 = 12.0;
+
+/// 录制中显示的区域边界框：让用户一眼看清正在录制的范围。
+///
+/// 该视口由 App 每帧调用 `exclude_window_from_capture(RECORD_BORDER_TITLE)` 标记为
+/// `WDA_EXCLUDEFROMCAPTURE`，因此底层 GDI 抓帧完全看不到它——边框不会被录进视频。
+/// 同时开启鼠标穿透，不干扰被录制窗口的正常操作。
+pub fn render_record_border(ctx: &egui::Context, region: RecordRegion, paused: bool) {
+    let vp_id = ViewportId::from_hash_of("flashcap_record_border");
+    let ppp = ctx.pixels_per_point().max(1.0);
+    let pos = [
+        region.x as f32 / ppp - BORDER_PAD,
+        region.y as f32 / ppp - BORDER_PAD,
+    ];
+    let size = [
+        (region.width as f32 / ppp + BORDER_PAD * 2.0).max(48.0),
+        (region.height as f32 / ppp + BORDER_PAD * 2.0).max(48.0),
+    ];
+
+    let builder = ViewportBuilder::default()
+        .with_title(RECORD_BORDER_TITLE)
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_always_on_top()
+        .with_taskbar(false)
+        .with_resizable(false)
+        .with_mouse_passthrough(true)
+        .with_position(pos)
+        .with_inner_size(size);
+
+    ctx.show_viewport_immediate(vp_id, builder, |vp_ui, _class| {
+        let vp_ctx = vp_ui.ctx().clone();
+        // 无边框窗口仍可能被 Alt+F4 关掉；取消关闭，保证录制期间边界框始终存在。
+        if vp_ctx.input(|i| i.viewport().close_requested()) {
+            vp_ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
+
+        egui::CentralPanel::default().frame(Frame::NONE).show(vp_ui, |ui| {
+            let rect = ui.max_rect();
+            let p = ui.painter();
+            let color = if paused { theme::WARNING } else { theme::DANGER };
+
+            // 主边框略微内缩，避免描边被视口边缘裁掉。
+            let frame = rect.shrink(2.0);
+            p.rect_stroke(
+                frame,
+                CornerRadius::same(3),
+                Stroke::new(2.0, with_alpha(color, 225)),
+                egui::StrokeKind::Inside,
+            );
+
+            // 四角加粗角标，强化「录制范围」的视觉识别。
+            let arm = 22.0_f32;
+            for (corner, sx, sy) in [
+                (frame.left_top(), 1.0, 1.0),
+                (frame.right_top(), -1.0, 1.0),
+                (frame.left_bottom(), 1.0, -1.0),
+                (frame.right_bottom(), -1.0, -1.0),
+            ] {
+                p.line_segment(
+                    [corner, Pos2::new(corner.x + arm * sx, corner.y)],
+                    Stroke::new(3.5, color),
+                );
+                p.line_segment(
+                    [corner, Pos2::new(corner.x, corner.y + arm * sy)],
+                    Stroke::new(3.5, color),
+                );
+            }
+
+            // 左上角状态标签：整个窗口都不进入录制画面，可以放心绘制。
+            let text = if paused { "已暂停" } else { "录制中" };
+            let galley = p.layout_no_wrap(
+                format!("{text} · {}×{}", region.width, region.height),
+                FontId::proportional(11.5),
+                theme::TEXT,
+            );
+            let dot_r = 3.0_f32;
+            let gap = 5.0_f32;
+            let pad = Vec2::new(8.0, 5.0);
+            let content_w = dot_r * 2.0 + gap + galley.size().x;
+            let label_rect = Rect::from_min_size(
+                Pos2::new(frame.min.x + 8.0, frame.min.y + 8.0),
+                Vec2::new(content_w + pad.x * 2.0, galley.size().y + pad.y * 2.0),
+            );
+            p.rect_filled(
+                label_rect,
+                CornerRadius::same(6),
+                Color32::from_black_alpha(200),
+            );
+            p.rect_stroke(
+                label_rect,
+                CornerRadius::same(6),
+                Stroke::new(1.0, with_alpha(color, 130)),
+                egui::StrokeKind::Inside,
+            );
+            p.circle_filled(
+                Pos2::new(label_rect.min.x + pad.x + dot_r, label_rect.center().y),
+                dot_r,
+                color,
+            );
+            p.galley(
+                Pos2::new(
+                    label_rect.min.x + pad.x + dot_r * 2.0 + gap,
+                    label_rect.min.y + pad.y,
+                ),
+                galley,
+                theme::TEXT,
+            );
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sizes(list: &[VideoPreset]) -> Vec<(u32, u32)> {
+        list.iter().map(|p| (p.width, p.height)).collect()
+    }
+
+    #[test]
+    fn presets_filter_by_monitor_size() {
+        // 1920×1080 屏：1920×1080、1280×720、1440×1080、1080×1080
+        assert_eq!(
+            sizes(&presets_for_monitor((1920, 1080))),
+            vec![(1920, 1080), (1280, 720), (1440, 1080), (1080, 1080)]
+        );
+        // 4K 屏：全部 7 个
+        let four_k = sizes(&presets_for_monitor((3840, 2160)));
+        assert_eq!(four_k.len(), 7);
+        assert!(four_k.contains(&(3840, 2160)));
+        assert!(four_k.contains(&(1080, 1920)));
+        // 2560×1440：5 个（不含 4K 与 9:16 竖屏）
+        let two_k = sizes(&presets_for_monitor((2560, 1440)));
+        assert_eq!(two_k.len(), 5);
+        assert!(two_k.contains(&(2560, 1440)));
+        assert!(!two_k.contains(&(3840, 2160)));
+        assert!(!two_k.contains(&(1080, 1920)));
+        // 1366×768 只能放下 1280×720；1024×768 一个也放不下（UI 显示提示行）。
+        assert_eq!(sizes(&presets_for_monitor((1366, 768))), vec![(1280, 720)]);
+        assert!(presets_for_monitor((1024, 768)).is_empty());
+        // 显示器尺寸未知时按 1920×1080 兜底。
+        assert_eq!(
+            sizes(&presets_for_monitor((0, 0))),
+            sizes(&presets_for_monitor((1920, 1080)))
+        );
+    }
+
+    #[test]
+    fn preset_filter_only_keeps_fitting_sizes() {
+        for (mw, mh) in [
+            (1920u32, 1080u32),
+            (2560, 1440),
+            (3840, 2160),
+            (1366, 768),
+            (1920, 1200),
+            (1024, 768),
+        ] {
+            for p in presets_for_monitor((mw, mh)) {
+                assert!(
+                    p.width <= mw && p.height <= mh,
+                    "{}×{} 不应出现在 {}×{} 屏",
+                    p.width,
+                    p.height,
+                    mw,
+                    mh
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn preset_grid_fits_available_width() {
+        // 880 窗口内容宽 840：4/6/7 个预设均能一排铺满且不溢出。
+        for count in [4usize, 6, 7] {
+            let avail = 840.0_f32;
+            let cols = preset_columns(avail, count);
+            assert_eq!(cols, count);
+            let w = preset_card_width(avail, cols);
+            let used = w * cols as f32 + PRESET_GAP * (cols as f32 - 1.0);
+            assert!(
+                used <= avail + 0.01,
+                "count={count} used={used} avail={avail}"
+            );
+            assert!(w >= 96.0 && w <= PRESET_MAX_W);
+        }
+        // 窄内容宽时自动换行：7 个预设分成两排，且每排不溢出。
+        let avail = 744.0_f32;
+        let cols = preset_columns(avail, 7);
+        assert!(cols < 7);
+        let w = preset_card_width(avail, cols);
+        let used = w * cols as f32 + PRESET_GAP * (cols as f32 - 1.0);
+        assert!(used <= avail + 0.01);
+        assert_eq!(7usize.div_ceil(cols), 2);
+    }
+
+    #[test]
+    fn setup_base_size_matches_design() {
+        // 设计目标：约 880×360–400，小屏最小宽度 760。
+        assert!((860.0..=920.0).contains(&SETUP_W));
+        assert!((340.0..=400.0).contains(&SETUP_H));
+        assert!(SETUP_MIN_W >= 700.0 && SETUP_MIN_W <= SETUP_W);
+    }
 }

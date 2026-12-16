@@ -100,8 +100,10 @@ impl CaptureSession {
 #[derive(Debug, Clone)]
 pub enum AppCommand {
     TriggerCapture(CaptureMode),
-    /// v1.2：发起屏幕录制（弹出范围选择面板）
+    /// 发起屏幕录制：直接进入跟随鼠标的窗口/区域选择，确认后开始
     StartRecording,
+    /// 打开录制范围与参数面板（全屏/所有显示器/尺寸预设等高级入口）
+    OpenRecordSetup,
     /// v1.2：直接录制当前光标所在显示器
     RecordCurrentMonitor,
     PinFromClipboard,
