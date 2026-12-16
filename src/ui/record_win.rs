@@ -217,16 +217,16 @@ fn preset_card_width(avail: f32, cols: usize) -> f32 {
 
 // ───────────────────────── 范围选择窗 ─────────────────────────
 
-const SETUP_W: f32 = 880.0;
-const SETUP_H: f32 = 364.0;
-const SETUP_PAD_X: i8 = 20;
-const SETUP_PAD_Y: i8 = 16;
+const SETUP_W: f32 = 900.0;
+const SETUP_H: f32 = 384.0;
+const SETUP_PAD_X: i8 = 22;
+const SETUP_PAD_Y: i8 = 18;
 /// 小屏自适应时的最小窗口宽度（再窄三张范围卡会放不下说明文字）。
 const SETUP_MIN_W: f32 = 760.0;
 const SETUP_MARGIN: f32 = 16.0;
-const SCOPE_CARD_H: f32 = 82.0;
-const SCOPE_CARD_GAP: f32 = 10.0;
-const PRESET_H: f32 = 60.0;
+const SCOPE_CARD_H: f32 = 88.0;
+const SCOPE_CARD_GAP: f32 = 12.0;
+const PRESET_H: f32 = 68.0;
 const PRESET_GAP: f32 = 8.0;
 const PRESET_MIN_W: f32 = 108.0;
 const PRESET_MAX_W: f32 = 204.0;
@@ -242,7 +242,7 @@ struct SetupLayout {
 }
 
 fn setup_layout_id() -> egui::Id {
-    egui::Id::unique("flashcap_record_setup_layout_v2")
+    egui::Id::unique("flashcap_record_setup_layout_v3")
 }
 
 /// 查找光标所在显示器（复用录制区域→显示器的查询逻辑；1×1 区域即光标点）。
@@ -283,7 +283,7 @@ fn compute_setup_layout(ctx: &egui::Context, info: &RecordSetupInfo<'_>, ppp: f3
     let mon_w = (monitor.width as f32 / ppp).max(320.0);
     let mon_h = (monitor.height as f32 / ppp).max(240.0);
 
-    // 宽 880、高 364 为常规尺寸；显示器不够宽时收缩窗口，预设需要换行时向下增高（封顶不超屏）。
+    // 宽 900、高 384 为常规尺寸；显示器不够宽时收缩窗口，预设需要换行时向下增高（封顶不超屏）。
     let win_w = SETUP_W.min((mon_w - SETUP_MARGIN).max(SETUP_MIN_W));
     let content_w = (win_w - SETUP_PAD_X as f32 * 2.0).max(120.0);
     let presets = presets_for_monitor(info.monitor_size);
@@ -307,7 +307,7 @@ fn compute_setup_layout(ctx: &egui::Context, info: &RecordSetupInfo<'_>, ppp: f3
     }
 }
 
-/// 录制启动前的范围选择工作台（横向工具栏，独立小窗）。
+/// 录制启动前的范围选择工作台（独立小窗）。
 /// 返回 Some(action) 表示用户已做出决定；同时会把 `open` 置为 false。
 pub fn render_record_setup(
     ctx: &egui::Context,
@@ -380,44 +380,47 @@ pub fn render_record_setup(
             .show(vp_ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
-                // 纯文本行不需要默认 28px 的交互高度；压紧后 364px 窗口可完整容纳全部内容。
+                // 纯文本行不需要默认 28px 的交互高度；压紧后窗口可完整容纳全部内容。
                 ui.spacing_mut().interact_size.y = 20.0;
 
-                // ── 顶部工具栏：录制图标 + 标题摘要 + 本地徽标 / 录制设置 / 取消 ──
+                // ── 顶部标题区：录制徽标 + 标题 + 配置胶囊 + 本地徽标 / 录制设置 / 取消 ──
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
-                    let (badge, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+                    let (badge, _) = ui.allocate_exact_size(Vec2::splat(42.0), Sense::hover());
                     ui.painter().rect_filled(
                         badge,
-                        CornerRadius::same(10),
+                        CornerRadius::same(12),
                         blend(theme::BG_PANEL, theme::DANGER, 0.22),
+                    );
+                    ui.painter().rect_stroke(
+                        badge,
+                        CornerRadius::same(12),
+                        Stroke::new(1.0, blend(theme::BORDER_SOFT, theme::DANGER, 0.38)),
+                        egui::StrokeKind::Inside,
                     );
                     draw_icon(
                         ui.painter(),
-                        Rect::from_center_size(badge.center(), Vec2::splat(20.0)),
+                        Rect::from_center_size(badge.center(), Vec2::splat(22.0)),
                         Icon::Record,
                         theme::DANGER,
-                        1.9,
+                        2.0,
                     );
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
                     ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.spacing_mut().item_spacing.y = 5.0;
                         ui.label(
                             RichText::new("屏幕录制")
-                                .size(17.0)
+                                .size(18.0)
                                 .strong()
                                 .color(theme::TEXT),
                         );
-                        ui.label(
-                            RichText::new(format!(
-                                "{} · {} fps · 最长 {}",
-                                info.format_label,
-                                info.fps,
-                                mmss(info.max_duration_secs)
-                            ))
-                            .size(11.5)
-                            .color(theme::TEXT_DIM),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 0.0);
+                            meta_chip(ui, info.format_label);
+                            meta_chip(ui, &format!("{} fps", info.fps));
+                            meta_chip(ui, &format!("最长 {}", mmss(info.max_duration_secs)));
+                            meta_chip(ui, "3 秒倒计时");
+                        });
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if icon_text_button(ui, Icon::Close, "取消", false)
@@ -438,28 +441,18 @@ pub fn render_record_setup(
                     });
                 });
 
-                ui.add_space(12.0);
+                ui.add_space(14.0);
                 hrule(ui, theme::BORDER_SOFT);
-                ui.add_space(12.0);
+                ui.add_space(14.0);
 
                 // ── 范围选择：横向三张工具卡（一键开始，无需二次确认） ──
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::ZERO;
-                    ui.label(
-                        RichText::new("选择录制范围")
-                            .size(12.5)
-                            .strong()
-                            .color(theme::TEXT),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(
-                            RichText::new("按 1 / 2 / 3 一键开始 · Esc 取消")
-                                .size(10.8)
-                                .color(theme::TEXT_MUTED),
-                        );
-                    });
-                });
-                ui.add_space(8.0);
+                section_header(
+                    ui,
+                    Icon::Region,
+                    "选择录制范围",
+                    "按 1 / 2 / 3 一键开始 · Esc 取消",
+                );
+                ui.add_space(9.0);
 
                 let choices: [(&'static str, Icon, &str, &str, RecordScopeChoice, &str); 3] = [
                     (
@@ -498,14 +491,23 @@ pub fn render_record_setup(
                     }
                 });
 
-                ui.add_space(14.0);
+                ui.add_space(16.0);
 
                 // ── 常用视频尺寸：按当前显示器过滤，点击即居中录制固定区域 ──
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                    draw_icon(
+                        ui.painter(),
+                        Rect::from_center_size(r.center(), Vec2::splat(14.0)),
+                        Icon::Monitor,
+                        theme::DANGER,
+                        1.8,
+                    );
+                    ui.add_space(6.0);
                     ui.label(
                         RichText::new("常用视频尺寸")
-                            .size(12.5)
+                            .size(12.8)
                             .strong()
                             .color(theme::TEXT),
                     );
@@ -519,7 +521,7 @@ pub fn render_record_setup(
                         );
                     });
                 });
-                ui.add_space(8.0);
+                ui.add_space(9.0);
 
                 if presets.is_empty() {
                     empty_presets_row(ui);
@@ -544,7 +546,7 @@ pub fn render_record_setup(
                     }
                 }
 
-                ui.add_space(12.0);
+                ui.add_space(14.0);
 
                 // ── 底部信息条：保存目录 / 热键 / 输出格式 ──
                 info_bar(ui, info);
@@ -559,12 +561,51 @@ pub fn render_record_setup(
     action
 }
 
+/// 顶部配置摘要胶囊（格式 / 帧率 / 时长 / 倒计时）。
+fn meta_chip(ui: &mut Ui, text: &str) {
+    Frame::NONE
+        .fill(theme::BG_SURFACE)
+        .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
+        .corner_radius(CornerRadius::same(7))
+        .inner_margin(Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            ui.spacing_mut().interact_size.y = 14.0;
+            ui.label(RichText::new(text).size(10.6).color(theme::TEXT_DIM));
+        });
+}
+
+/// 分组标题：图标 + 标题 + 右侧提示。
+fn section_header(ui: &mut Ui, icon: Icon, title: &str, hint: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        let (r, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+        draw_icon(
+            ui.painter(),
+            Rect::from_center_size(r.center(), Vec2::splat(14.0)),
+            icon,
+            theme::DANGER,
+            1.8,
+        );
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(title)
+                .size(12.8)
+                .strong()
+                .color(theme::TEXT),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(RichText::new(hint).size(10.8).color(theme::TEXT_MUTED));
+        });
+    });
+}
+
 fn local_badge(ui: &mut Ui) {
     Frame::NONE
         .fill(theme::BG_SURFACE)
         .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
         .corner_radius(CornerRadius::same(11))
-        .inner_margin(Margin::symmetric(9, 5))
+        .inner_margin(Margin::symmetric(10, 5))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             ui.horizontal(|ui| {
@@ -593,95 +634,78 @@ fn scope_tool_card(
     let hovered = resp.hovered();
     let pressed = resp.is_pointer_button_down_on();
     let focused = resp.has_focus();
-    let cr = CornerRadius::same(11);
+    // 悬停动画：背景、描边与图标颜色平滑过渡
+    let t = ui.ctx().animate_bool(id.with("hover_anim"), hovered);
+    let cr = CornerRadius::same(14);
 
     {
         let p = ui.painter();
+        let base_fill = blend(theme::BG_SURFACE, theme::BG_SURFACE_HOVER, t);
         let fill = if pressed {
             theme::BG_PRESSED
-        } else if hovered {
-            theme::BG_SURFACE_HOVER
+        } else if focused {
+            blend(base_fill, theme::ACCENT, 0.10)
         } else {
-            theme::BG_SURFACE
+            base_fill
         };
         p.rect_filled(rect, cr, fill);
         p.rect_stroke(
             rect,
             cr,
             Stroke::new(
-                1.0,
-                if hovered || focused {
-                    theme::ACCENT_BORDER
+                if hovered { 1.4 } else { 1.0 },
+                if focused {
+                    theme::ACCENT_HOVER
                 } else {
-                    theme::BORDER_SOFT
+                    blend(theme::BORDER_SOFT, blend(theme::BORDER, theme::DANGER, 0.55), t)
                 },
             ),
             egui::StrokeKind::Inside,
         );
-        if focused {
-            p.rect_stroke(
-                rect.shrink(1.0),
-                CornerRadius::same(10),
-                Stroke::new(1.0, theme::ACCENT_HOVER),
-                egui::StrokeKind::Inside,
-            );
-        }
 
         // 图标徽标
         let badge = Rect::from_min_size(
-            Pos2::new(rect.min.x + 14.0, rect.min.y + 12.0),
-            Vec2::splat(32.0),
+            Pos2::new(rect.min.x + 14.0, rect.min.y + 14.0),
+            Vec2::splat(36.0),
         );
         p.rect_filled(
             badge,
-            CornerRadius::same(9),
-            blend(fill, theme::DANGER, if hovered { 0.24 } else { 0.15 }),
+            CornerRadius::same(11),
+            blend(fill, theme::DANGER, 0.14 + 0.12 * t),
         );
         draw_icon(
             p,
-            Rect::from_center_size(badge.center(), Vec2::splat(18.0)),
+            Rect::from_center_size(badge.center(), Vec2::splat(20.0)),
             icon,
-            if hovered {
-                Color32::from_rgb(252, 165, 165)
-            } else {
-                theme::DANGER
-            },
-            1.8,
+            blend(theme::DANGER, Color32::from_rgb(252, 165, 165), t),
+            1.9,
         );
 
         // 标题
         p.text(
-            Pos2::new(rect.min.x + 56.0, rect.min.y + 28.0),
+            Pos2::new(rect.min.x + 62.0, rect.min.y + 30.0),
             Align2::LEFT_CENTER,
             title,
-            FontId::proportional(13.4),
+            FontId::proportional(13.8),
             theme::TEXT,
         );
 
         // 右上角快捷键徽标
         let kb = Rect::from_min_size(
-            Pos2::new(rect.max.x - 14.0 - 24.0, rect.min.y + 28.0 - 11.0),
-            Vec2::new(24.0, 22.0),
+            Pos2::new(rect.max.x - 14.0 - 26.0, rect.min.y + 14.0),
+            Vec2::new(26.0, 22.0),
         );
         p.rect_filled(
             kb,
-            CornerRadius::same(6),
-            if hovered {
-                with_alpha(theme::DANGER, 34)
-            } else {
-                theme::BG_INSET
-            },
+            CornerRadius::same(7),
+            blend(theme::BG_INSET, with_alpha(theme::DANGER, 40), t),
         );
         p.rect_stroke(
             kb,
-            CornerRadius::same(6),
+            CornerRadius::same(7),
             Stroke::new(
                 1.0,
-                if hovered {
-                    blend(theme::BORDER, theme::DANGER, 0.45)
-                } else {
-                    theme::BORDER_SOFT
-                },
+                blend(theme::BORDER_SOFT, blend(theme::BORDER, theme::DANGER, 0.45), t),
             ),
             egui::StrokeKind::Inside,
         );
@@ -690,21 +714,32 @@ fn scope_tool_card(
             Align2::CENTER_CENTER,
             key,
             FontId::proportional(11.0),
-            if hovered {
-                theme::TEXT
-            } else {
-                theme::TEXT_DIM
-            },
+            blend(theme::TEXT_DIM, theme::TEXT, t),
         );
 
         // 说明（位于图标行下方，整行宽度）
         p.text(
-            Pos2::new(rect.min.x + 14.0, rect.min.y + 52.0),
+            Pos2::new(rect.min.x + 62.0, rect.min.y + 50.0),
             Align2::LEFT_TOP,
             desc,
             FontId::proportional(11.2),
-            theme::TEXT_DIM,
+            blend(theme::TEXT_DIM, theme::TEXT, 0.25 * t),
         );
+
+        // 右下角开始提示（悬停时显现）
+        if t > 0.01 {
+            let pr = Rect::from_center_size(
+                Pos2::new(rect.max.x - 22.0, rect.max.y - 20.0),
+                Vec2::splat(13.0),
+            );
+            draw_icon(
+                p,
+                pr,
+                Icon::Play,
+                with_alpha(theme::DANGER, (t * 230.0) as u8),
+                1.6,
+            );
+        }
     }
 
     resp.on_hover_cursor(CursorIcon::PointingHand)
@@ -717,7 +752,7 @@ fn monitor_chip(ui: &mut Ui, monitor: (u32, u32)) {
     Frame::NONE
         .fill(theme::BG_SURFACE)
         .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
-        .corner_radius(CornerRadius::same(6))
+        .corner_radius(CornerRadius::same(7))
         .inner_margin(Margin::symmetric(7, 3))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -742,7 +777,7 @@ fn monitor_chip(ui: &mut Ui, monitor: (u32, u32)) {
         });
 }
 
-/// 单个尺寸预设卡片：大号尺寸 + 比例/用途说明，居中排版；返回 true 表示被点击。
+/// 单个尺寸预设卡片：比例示意图 + 大号尺寸 + 比例/用途说明，居中排版；返回 true 表示被点击。
 fn preset_tile(ui: &mut Ui, width: f32, preset: VideoPreset) -> bool {
     let (_, rect) = ui.allocate_space(Vec2::new(width, PRESET_H));
     let id = ui.make_persistent_id(("flashcap_record_preset", preset.width, preset.height));
@@ -750,59 +785,69 @@ fn preset_tile(ui: &mut Ui, width: f32, preset: VideoPreset) -> bool {
     let hovered = resp.hovered();
     let pressed = resp.is_pointer_button_down_on();
     let focused = resp.has_focus();
+    let t = ui.ctx().animate_bool(id.with("hover_anim"), hovered);
+    let cr = CornerRadius::same(12);
 
     {
         let p = ui.painter();
         let fill = if pressed {
             theme::BG_PRESSED
-        } else if hovered {
-            blend(theme::BG_SURFACE, theme::ACCENT, 0.16)
+        } else if focused {
+            blend(theme::BG_INSET, theme::ACCENT, 0.18)
         } else {
-            theme::BG_INSET
+            blend(theme::BG_INSET, blend(theme::BG_SURFACE, theme::ACCENT, 0.16), t)
         };
-        p.rect_filled(rect, CornerRadius::same(9), fill);
+        p.rect_filled(rect, cr, fill);
         p.rect_stroke(
             rect,
-            CornerRadius::same(9),
+            cr,
             Stroke::new(
-                1.0,
-                if hovered || focused {
-                    theme::ACCENT_BORDER
+                if hovered { 1.4 } else { 1.0 },
+                if focused {
+                    theme::ACCENT_HOVER
                 } else {
-                    theme::BORDER_SOFT
+                    blend(theme::BORDER_SOFT, theme::ACCENT_BORDER, t)
                 },
             ),
             egui::StrokeKind::Inside,
         );
-        if focused {
-            p.rect_stroke(
-                rect.shrink(1.0),
-                CornerRadius::same(8),
-                Stroke::new(1.0, theme::ACCENT_HOVER),
-                egui::StrokeKind::Inside,
-            );
+
+        // 比例示意图：按预设宽高比绘制小圆角矩形
+        let ratio = preset.width as f32 / preset.height.max(1) as f32;
+        let max_w = 26.0_f32;
+        let max_h = 16.0_f32;
+        let (gw, gh) = if ratio >= max_w / max_h {
+            (max_w, (max_w / ratio).max(5.0))
+        } else {
+            ((max_h * ratio).max(5.0), max_h)
+        };
+        let glyph = Rect::from_center_size(
+            Pos2::new(rect.center().x, rect.min.y + 17.0),
+            Vec2::new(gw, gh),
+        );
+        if t > 0.01 {
+            p.rect_filled(glyph, CornerRadius::same(2), with_alpha(theme::ACCENT, (t * 46.0) as u8));
         }
+        p.rect_stroke(
+            glyph,
+            CornerRadius::same(2),
+            Stroke::new(1.6, blend(theme::TEXT_MUTED, theme::ACCENT_HOVER, t)),
+            egui::StrokeKind::Inside,
+        );
+
         p.text(
-            Pos2::new(rect.center().x, rect.center().y - 9.5),
+            Pos2::new(rect.center().x, rect.min.y + 41.0),
             Align2::CENTER_CENTER,
             format!("{}×{}", preset.width, preset.height),
-            FontId::proportional(12.8),
-            if hovered {
-                theme::ACCENT_HOVER
-            } else {
-                theme::TEXT
-            },
+            FontId::proportional(12.6),
+            blend(theme::TEXT, theme::ACCENT_HOVER, t),
         );
         p.text(
-            Pos2::new(rect.center().x, rect.center().y + 10.5),
+            Pos2::new(rect.center().x, rect.min.y + 56.0),
             Align2::CENTER_CENTER,
             format!("{} · {}", preset.ratio, preset.tag),
             FontId::proportional(10.2),
-            if hovered {
-                theme::TEXT_DIM
-            } else {
-                theme::TEXT_MUTED
-            },
+            blend(theme::TEXT_MUTED, theme::TEXT_DIM, t),
         );
     }
 
@@ -820,10 +865,10 @@ fn empty_presets_row(ui: &mut Ui) {
     let (rect, _) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), PRESET_H), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(9), theme::BG_INSET);
+    p.rect_filled(rect, CornerRadius::same(12), theme::BG_INSET);
     p.rect_stroke(
         rect,
-        CornerRadius::same(9),
+        CornerRadius::same(12),
         Stroke::new(1.0, theme::BORDER_SOFT),
         egui::StrokeKind::Inside,
     );
@@ -846,8 +891,8 @@ fn info_bar(ui: &mut Ui, info: &RecordSetupInfo<'_>) {
     Frame::NONE
         .fill(theme::BG_SURFACE)
         .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
-        .corner_radius(CornerRadius::same(9))
-        .inner_margin(Margin::symmetric(12, 7))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(14, 9))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -904,21 +949,21 @@ fn info_bar(ui: &mut Ui, info: &RecordSetupInfo<'_>) {
                 .size()
                 .x;
             let fixed =
-                13.0 + 5.0 + save_w + 6.0 + 10.0 + 1.0 + 10.0 + 13.0 + 5.0 + hot_w + 12.0 + out_w;
+                14.0 + 6.0 + save_w + 6.0 + 12.0 + 1.0 + 12.0 + 14.0 + 6.0 + hot_w + 14.0 + out_w;
             let path_w = (avail - fixed - 4.0).max(80.0);
 
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
 
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                 draw_icon(
                     ui.painter(),
-                    Rect::from_center_size(r.center(), Vec2::splat(12.0)),
+                    Rect::from_center_size(r.center(), Vec2::splat(13.0)),
                     Icon::Folder,
                     theme::ACCENT_HOVER,
-                    1.5,
+                    1.6,
                 );
-                ui.add_space(5.0);
+                ui.add_space(6.0);
                 ui.label(RichText::new("保存到").size(10.8).color(theme::TEXT_DIM));
                 ui.add_space(6.0);
 
@@ -944,27 +989,27 @@ fn info_bar(ui: &mut Ui, info: &RecordSetupInfo<'_>) {
                     full
                 });
 
-                ui.add_space(10.0);
+                ui.add_space(12.0);
                 let (vr, _) = ui.allocate_exact_size(Vec2::new(1.0, 14.0), Sense::hover());
                 ui.painter()
                     .rect_filled(vr, CornerRadius::same(0), theme::BORDER_SOFT);
-                ui.add_space(10.0);
+                ui.add_space(12.0);
 
-                let (kr, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                let (kr, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                 draw_icon(
                     ui.painter(),
-                    Rect::from_center_size(kr.center(), Vec2::splat(12.0)),
+                    Rect::from_center_size(kr.center(), Vec2::splat(13.0)),
                     Icon::Keyboard,
                     theme::ACCENT_HOVER,
-                    1.5,
+                    1.6,
                 );
-                ui.add_space(5.0);
+                ui.add_space(6.0);
                 let _ = ui
                     .label(RichText::new(hot_text).size(10.8).color(theme::TEXT_DIM))
                     .on_hover_text(if hotkey.is_empty() {
                         "可在「快捷键」页设置屏幕录制热键，或从托盘/悬浮条启动录制"
                     } else {
-                        "在「快捷键」页可修改录制热键"
+                        "按该热键打开此录屏选项面板；可在「快捷键」页修改"
                     });
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

@@ -146,7 +146,11 @@ impl TrayAndHotkeyService {
                 AppCommand::TriggerCapture(CaptureMode::WindowOnly),
             ),
             ("钉图", cfg.pin_clipboard.as_str(), AppCommand::PinFromClipboard),
-            ("屏幕录制", cfg.screen_record.as_str(), AppCommand::StartRecording),
+            (
+                "屏幕录制",
+                cfg.screen_record.as_str(),
+                AppCommand::OpenRecordSetup,
+            ),
         ];
 
         // RegisterHotKey 失败的槽位交给低级键盘钩子兜底（只对这些组合键生效）。
