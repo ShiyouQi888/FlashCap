@@ -1,4 +1,5 @@
 pub mod annotation;
+pub mod audio_capture;
 pub mod config;
 pub mod future_traits;
 pub mod history;

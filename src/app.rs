@@ -274,6 +274,10 @@ impl FlashCapApp {
             format,
             output_path: self.record_output_path(format),
             max_duration_secs: max_secs,
+            capture_system_audio: format == RecordFormat::Mp4
+                && self.config.record.capture_system_audio,
+            capture_microphone: format == RecordFormat::Mp4
+                && self.config.record.capture_microphone,
         };
         // 开始倒计时即收起设置中心与本应用工具条，避免录制画面里出现 FlashCap 自己的界面。
         self.record_setup_open = false;
@@ -347,6 +351,9 @@ impl FlashCapApp {
                 } => {
                     self.record_frames = frames;
                     self.record_elapsed = elapsed_secs;
+                }
+                RecordEvent::Warning(warning) => {
+                    self.set_toast(warning);
                 }
                 RecordEvent::Finished {
                     path,
@@ -1091,7 +1098,26 @@ impl eframe::App for FlashCapApp {
                 save_dir: self.config.save.default_dir.as_path(),
                 hotkey: self.config.hotkeys.screen_record.as_str(),
             };
-            if let Some(action) = render_record_setup(&ctx, &mut self.record_setup_open, &info) {
+            let audio_before = (
+                self.config.record.capture_system_audio,
+                self.config.record.capture_microphone,
+            );
+            let setup_action = render_record_setup(
+                &ctx,
+                &mut self.record_setup_open,
+                &info,
+                &mut self.config.record,
+            );
+            let audio_after = (
+                self.config.record.capture_system_audio,
+                self.config.record.capture_microphone,
+            );
+            if audio_before != audio_after
+                && let Err(e) = self.config.save()
+            {
+                self.set_toast(format!("保存录音设置失败: {e}"));
+            }
+            if let Some(action) = setup_action {
                 match action {
                     RecordSetupAction::Start(RecordScopeChoice::Selection) => {
                         // 进入录制范围选择覆盖层：单击窗口或拖动框选区域后直接开始录制

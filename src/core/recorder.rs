@@ -7,6 +7,7 @@
 //! - 全程纯 Rust，无 ffmpeg 等外部可执行依赖，符合单文件绿色分发定位。
 //! - 暂停通过原子标志跳过本帧采集；停止时正常收尾容器（write_end / finish）确保文件可播放。
 
+use crate::core::audio_capture::{AudioCapture, AudioCaptureOptions};
 use crate::core::config::RecordFormat;
 use crate::platform::windows_util::capture_screen_region_rgba;
 use std::fs::File;
@@ -51,6 +52,8 @@ pub struct RecordOptions {
     pub output_path: PathBuf,
     /// 安全时长上限（秒），到点自动收尾，防止误录导致内存/磁盘失控。0 表示不限制。
     pub max_duration_secs: u32,
+    pub capture_system_audio: bool,
+    pub capture_microphone: bool,
 }
 
 /// 后台 → UI 的录制事件
@@ -66,6 +69,7 @@ pub enum RecordEvent {
         frames: u64,
         bytes: u64,
     },
+    Warning(String),
     Failed(String),
 }
 
@@ -169,7 +173,7 @@ impl Drop for RecorderHandle {
 
 fn record_loop(
     opts: &RecordOptions,
-    pause: &AtomicBool,
+    pause: &Arc<AtomicBool>,
     stop: &AtomicBool,
     tx: &Sender<RecordEvent>,
 ) -> Result<(), String> {
@@ -210,15 +214,30 @@ struct Mp4Muxer<W: std::io::Write + std::io::Seek> {
     writer: mp4::Mp4Writer<W>,
     width: usize,
     height: usize,
-    frame_dur: u32,
+    fps: u32,
+    video_ticks: u64,
     sps: Option<Vec<u8>>,
     pps: Option<Vec<u8>>,
     track_added: bool,
+    audio_encoder: Option<ruaac::AacEncoder>,
+    audio_pending: std::collections::VecDeque<[f32; 2]>,
+    audio_samples_written: u64,
+    audio_track_added: bool,
     frames: u64,
 }
 
+const MP4_TIMESCALE: u32 = 48_000;
+const AAC_SAMPLE_RATE: u32 = 48_000;
+const AAC_FRAME_SAMPLES: usize = 1024;
+
 impl<W: std::io::Write + std::io::Seek> Mp4Muxer<W> {
-    fn new(writer: W, width: usize, height: usize, fps: u32) -> Result<Self, String> {
+    fn new(
+        writer: W,
+        width: usize,
+        height: usize,
+        fps: u32,
+        audio_enabled: bool,
+    ) -> Result<Self, String> {
         use openh264::encoder::{Encoder, EncoderConfig};
         let bitrate = suggest_bitrate(width, height, fps) as u32;
         let config = EncoderConfig::new()
@@ -246,20 +265,36 @@ impl<W: std::io::Write + std::io::Seek> Mp4Muxer<W> {
                 fourcc("avc1")?,
                 fourcc("mp41")?,
             ],
-            timescale: 1000,
+            timescale: MP4_TIMESCALE,
         };
         let writer = mp4::Mp4Writer::write_start(writer, &mp4_cfg)
             .map_err(|e| format!("初始化 MP4 封装失败: {e}"))?;
+
+        let audio_encoder = if audio_enabled {
+            Some(
+                ruaac::AacEncoder::new(
+                    &ruaac::EncoderOptions::new(AAC_SAMPLE_RATE, 2).bitrate(128_000),
+                )
+                .map_err(|e| format!("初始化 AAC 音频编码器失败: {e}"))?,
+            )
+        } else {
+            None
+        };
 
         Ok(Self {
             encoder,
             writer,
             width,
             height,
-            frame_dur: (1000u64 / fps.max(1) as u64).max(1) as u32,
+            fps: fps.max(1),
+            video_ticks: 0,
             sps: None,
             pps: None,
             track_added: false,
+            audio_encoder,
+            audio_pending: std::collections::VecDeque::new(),
+            audio_samples_written: 0,
+            audio_track_added: false,
             frames: 0,
         })
     }
@@ -315,7 +350,7 @@ impl<W: std::io::Write + std::io::Seek> Mp4Muxer<W> {
             };
             let track = mp4::TrackConfig {
                 track_type: mp4::TrackType::Video,
-                timescale: 1000,
+                timescale: MP4_TIMESCALE,
                 language: "und".to_string(),
                 media_conf: mp4::MediaConfig::AvcConfig(avc),
             };
@@ -325,9 +360,10 @@ impl<W: std::io::Write + std::io::Seek> Mp4Muxer<W> {
             self.track_added = true;
         }
 
+        let duration = video_sample_duration(self.frames, self.fps);
         let sample = mp4::Mp4Sample {
-            start_time: self.frames * self.frame_dur as u64,
-            duration: self.frame_dur,
+            start_time: self.video_ticks,
+            duration,
             rendering_offset: 0,
             is_sync,
             bytes: mp4::Bytes::from(avcc),
@@ -335,21 +371,142 @@ impl<W: std::io::Write + std::io::Seek> Mp4Muxer<W> {
         self.writer
             .write_sample(1, &sample)
             .map_err(|e| format!("写入 MP4 帧失败: {e}"))?;
+        self.video_ticks += duration as u64;
         self.frames += 1;
         Ok(true)
     }
 
+    fn push_audio(&mut self, frames: &[[f32; 2]]) -> Result<(), String> {
+        if self.audio_encoder.is_none() || frames.is_empty() {
+            return Ok(());
+        }
+        self.audio_pending.extend(frames.iter().copied());
+        if !self.track_added {
+            return Ok(());
+        }
+
+        while self.audio_pending.len() >= AAC_FRAME_SAMPLES {
+            let planar = self.take_planar_audio_frame(AAC_FRAME_SAMPLES);
+            let mut access_unit = Vec::new();
+            let encoded = self
+                .audio_encoder
+                .as_mut()
+                .expect("audio encoder checked above")
+                .encode(&planar, &mut access_unit)
+                .map_err(|e| format!("AAC 音频编码失败: {e}"))?;
+            if encoded {
+                self.write_audio_access_unit(access_unit)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn take_planar_audio_frame(&mut self, count: usize) -> Vec<f32> {
+        let mut planar = vec![0.0; count * 2];
+        for i in 0..count {
+            if let Some([left, right]) = self.audio_pending.pop_front() {
+                planar[i] = left;
+                planar[count + i] = right;
+            }
+        }
+        planar
+    }
+
+    fn add_audio_track(&mut self) -> Result<(), String> {
+        if self.audio_track_added {
+            return Ok(());
+        }
+        let audio = mp4::AacConfig {
+            bitrate: 128_000,
+            profile: mp4::AudioObjectType::AacLowComplexity,
+            freq_index: mp4::SampleFreqIndex::Freq48000,
+            chan_conf: mp4::ChannelConfig::Stereo,
+        };
+        self.writer
+            .add_track(&mp4::TrackConfig {
+                track_type: mp4::TrackType::Audio,
+                timescale: AAC_SAMPLE_RATE,
+                language: "und".to_string(),
+                media_conf: mp4::MediaConfig::AacConfig(audio),
+            })
+            .map_err(|e| format!("添加 MP4 音频轨失败: {e}"))?;
+        self.audio_track_added = true;
+        Ok(())
+    }
+
+    fn write_audio_access_unit(&mut self, access_unit: Vec<u8>) -> Result<(), String> {
+        if access_unit.is_empty() {
+            return Ok(());
+        }
+        self.add_audio_track()?;
+        let sample = mp4::Mp4Sample {
+            start_time: self.audio_samples_written * AAC_FRAME_SAMPLES as u64,
+            duration: AAC_FRAME_SAMPLES as u32,
+            rendering_offset: 0,
+            is_sync: true,
+            bytes: mp4::Bytes::from(access_unit),
+        };
+        self.writer
+            .write_sample(2, &sample)
+            .map_err(|e| format!("写入 MP4 音频帧失败: {e}"))?;
+        self.audio_samples_written += 1;
+        Ok(())
+    }
+
+    fn finish_audio(&mut self) -> Result<(), String> {
+        if self.audio_encoder.is_none() || !self.track_added {
+            return Ok(());
+        }
+        if !self.audio_pending.is_empty() {
+            let count = self.audio_pending.len();
+            let planar = self.take_planar_audio_frame(count);
+            let mut access_unit = Vec::new();
+            let encoded = self
+                .audio_encoder
+                .as_mut()
+                .expect("audio encoder checked above")
+                .encode(&planar, &mut access_unit)
+                .map_err(|e| format!("收尾 AAC 音频编码失败: {e}"))?;
+            if encoded {
+                self.write_audio_access_unit(access_unit)?;
+            }
+        }
+
+        loop {
+            let mut access_unit = Vec::new();
+            let encoded = self
+                .audio_encoder
+                .as_mut()
+                .expect("audio encoder checked above")
+                .finish(&mut access_unit)
+                .map_err(|e| format!("收尾 AAC 音频编码失败: {e}"))?;
+            if !encoded {
+                break;
+            }
+            self.write_audio_access_unit(access_unit)?;
+        }
+        Ok(())
+    }
+
     fn finish(mut self) -> Result<(), String> {
+        self.finish_audio()?;
         self.writer
             .write_end()
             .map_err(|e| format!("收尾 MP4 文件失败: {e}"))
     }
 }
 
+fn video_sample_duration(frame_index: u64, fps: u32) -> u32 {
+    let fps = fps.max(1) as u64;
+    let start = (frame_index * MP4_TIMESCALE as u64 + fps / 2) / fps;
+    let end = ((frame_index + 1) * MP4_TIMESCALE as u64 + fps / 2) / fps;
+    (end - start).max(1) as u32
+}
+
 #[allow(clippy::too_many_arguments)]
 fn encode_mp4_loop(
     opts: &RecordOptions,
-    pause: &AtomicBool,
+    pause: &Arc<AtomicBool>,
     stop: &AtomicBool,
     tx: &Sender<RecordEvent>,
     frame_interval: Duration,
@@ -361,9 +518,19 @@ fn encode_mp4_loop(
     // openh264 的 RGBA→YUV 转换要求宽高均为偶数；奇数尺寸录制区域先补 1 像素再编码，
     // 否则编码线程会直接 panic（此前导致任意奇数宽高选区/窗口都无法录制）。
     let (enc_w, enc_h) = (w.next_multiple_of(2), h.next_multiple_of(2));
+    let audio_options = AudioCaptureOptions {
+        system_audio: opts.capture_system_audio,
+        microphone: opts.capture_microphone,
+    };
+    let mut audio_capture = AudioCapture::start(audio_options, Arc::clone(pause));
     let file = File::create(&opts.output_path).map_err(|e| format!("创建 MP4 文件失败: {e}"))?;
-    let mut muxer = Mp4Muxer::new(BufWriter::new(file), enc_w, enc_h, opts.fps)?;
-    let frame_dur = muxer.frame_dur;
+    let mut muxer = Mp4Muxer::new(
+        BufWriter::new(file),
+        enc_w,
+        enc_h,
+        opts.fps,
+        audio_capture.is_enabled(),
+    )?;
 
     loop {
         if stop.load(Ordering::SeqCst) {
@@ -380,6 +547,7 @@ fn encode_mp4_loop(
         if pause.load(Ordering::SeqCst) {
             // 暂停期间保持节拍基准跟随当前时间，恢复后不会突发补帧
             *next_frame = Instant::now() + frame_interval;
+            audio_capture.clear_buffered_audio();
             thread::sleep(Duration::from_millis(30));
             continue;
         }
@@ -394,20 +562,27 @@ fn encode_mp4_loop(
         let region = opts.region;
         let rgba = capture_screen_region_rgba(region.x, region.y, region.width, region.height)?;
         let (_, _, padded) = pad_rgba_to_even(rgba.as_raw(), w, h);
-        if !muxer.push_rgba(&padded)? {
-            continue;
-        }
-        *frames += 1;
+        if muxer.push_rgba(&padded)? {
+            *frames += 1;
 
-        if *frames % 5 == 0 {
-            let _ = tx.send(RecordEvent::Progress {
-                frames: *frames,
-                elapsed_secs: started.elapsed().as_secs_f32(),
-            });
+            if *frames % 5 == 0 {
+                let _ = tx.send(RecordEvent::Progress {
+                    frames: *frames,
+                    elapsed_secs: started.elapsed().as_secs_f32(),
+                });
+            }
+        }
+
+        let audio_frames = audio_capture.take_frames(48_000);
+        muxer.push_audio(&audio_frames)?;
+        if let Some(warning) = audio_capture.take_warning() {
+            let _ = tx.send(RecordEvent::Warning(warning));
         }
     }
 
-    let _ = frame_dur;
+    audio_capture.stop();
+    let audio_frames = audio_capture.take_frames(usize::MAX);
+    muxer.push_audio(&audio_frames)?;
     muxer.finish()?;
     let bytes = std::fs::metadata(&opts.output_path)
         .map(|m| m.len())
@@ -620,7 +795,7 @@ mod tests {
     fn test_mp4_mux_roundtrip() {
         let (w, h, fps, count) = (64usize, 48usize, 15u32, 24u32);
         let mut cursor = std::io::Cursor::new(Vec::new());
-        let mut muxer = Mp4Muxer::new(&mut cursor, w, h, fps).expect("创建 Mp4Muxer 失败");
+        let mut muxer = Mp4Muxer::new(&mut cursor, w, h, fps, false).expect("创建 Mp4Muxer 失败");
 
         for i in 0..count {
             let mut rgba = vec![0u8; w * h * 4];
@@ -644,9 +819,81 @@ mod tests {
         let track = reader.tracks().get(&ids[0]).unwrap();
         assert_eq!(track.media_type().unwrap(), mp4::MediaType::H264);
         assert_eq!(track.sample_count(), count as u32, "帧数应与喂入数量一致");
+        assert_eq!(track.timescale(), MP4_TIMESCALE);
+        assert_eq!(track.duration().as_millis(), 1600);
         assert!(
             reader.read_sample(ids[0], 1).unwrap().is_some(),
             "应能读回首帧 sample"
         );
+    }
+
+    #[test]
+    fn test_mp4_mux_roundtrip_with_aac_audio() {
+        let (w, h, fps, count) = (64usize, 48usize, 15u32, 24u32);
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        let mut muxer =
+            Mp4Muxer::new(&mut cursor, w, h, fps, true).expect("创建带音频的 Mp4Muxer 失败");
+
+        for i in 0..count {
+            let mut rgba = vec![0u8; w * h * 4];
+            for (p, px) in rgba.chunks_exact_mut(4).enumerate() {
+                px[0] = (i as u8).wrapping_mul(9);
+                px[1] = ((p / w) as u8).wrapping_mul(5);
+                px[2] = 100;
+                px[3] = 255;
+            }
+            muxer.push_rgba(&rgba).expect("编码画面帧失败");
+        }
+
+        let sample_count = count as usize * AAC_SAMPLE_RATE as usize / fps as usize;
+        let audio: Vec<[f32; 2]> = (0..sample_count)
+            .map(|i| {
+                let sample = (std::f32::consts::TAU * 440.0 * i as f32 / AAC_SAMPLE_RATE as f32)
+                    .sin()
+                    * 0.25;
+                [sample, sample]
+            })
+            .collect();
+        for chunk in audio.chunks(4096) {
+            muxer.push_audio(chunk).expect("AAC 编码失败");
+        }
+        muxer.finish().expect("收尾带音频的 MP4 失败");
+
+        let bytes = cursor.into_inner();
+        let mut reader =
+            mp4::Mp4Reader::read_header(std::io::Cursor::new(&bytes), bytes.len() as u64)
+                .expect("解析带音频的 MP4 失败");
+        let ids: Vec<u32> = reader.tracks().keys().copied().collect();
+        assert_eq!(ids.len(), 2, "应包含画面轨和音频轨");
+
+        let mut video_count = 0;
+        let mut audio_count = 0;
+        for id in ids {
+            let track = reader.tracks().get(&id).unwrap();
+            match track.media_type().unwrap() {
+                mp4::MediaType::H264 => {
+                    video_count = track.sample_count();
+                    assert!(reader.read_sample(id, 1).unwrap().is_some());
+                }
+                mp4::MediaType::AAC => {
+                    audio_count = track.sample_count();
+                    assert_eq!(track.timescale(), AAC_SAMPLE_RATE);
+                    assert!(reader.read_sample(id, 1).unwrap().is_some());
+                }
+                other => panic!("不支持的轨道类型: {other:?}"),
+            }
+        }
+        assert_eq!(video_count, count);
+        assert!(audio_count >= 70, "AAC 音轨应覆盖约 1.6 秒录音");
+    }
+
+    #[test]
+    fn video_durations_preserve_fractional_frame_rates() {
+        for fps in [7u32, 15, 24, 30] {
+            let total = (0..fps as u64)
+                .map(|frame| video_sample_duration(frame, fps) as u64)
+                .sum::<u64>();
+            assert_eq!(total, MP4_TIMESCALE as u64);
+        }
     }
 }

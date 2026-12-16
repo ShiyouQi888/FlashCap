@@ -1073,9 +1073,7 @@ mod tests {
     //! 内嵌 egui Window，因此可以直接渲染叠放卡片并模拟点击/键盘/右键菜单，
     //! 用于回归「默认不显示输入框、标题/数量展示、翻页、展开、重命名、右键菜单」等交互。
     use super::*;
-    use egui::{
-        Context, Event, FullOutput, Modifiers, PointerButton, Pos2, RawInput, Shape, ViewportId,
-    };
+    use egui::{Context, Event, FullOutput, Modifiers, PointerButton, Pos2, RawInput, Shape};
 
     struct Harness {
         ctx: Context,
@@ -1083,6 +1081,7 @@ mod tests {
         groups: Vec<PinGroup>,
         config: AppConfig,
         time: f64,
+        last_action: Option<PinAction>,
     }
 
     fn grouped_fixture() -> (Vec<PinItem>, Vec<PinGroup>) {
@@ -1120,6 +1119,7 @@ mod tests {
                 groups,
                 config: AppConfig::default(),
                 time: 0.0,
+                last_action: None,
             }
         }
 
@@ -1152,7 +1152,7 @@ mod tests {
             self.click_button(pos, PointerButton::Primary);
             // 抬起帧可能触发状态变化，再跑一帧让标题/页码/输入框稳定。
             self.frame(Vec::new());
-            self.last_action.clone()
+            self.last_action.take()
         }
 
         fn click_button(&mut self, pos: Pos2, button: PointerButton) {
@@ -1189,14 +1189,6 @@ mod tests {
                 repeat: false,
                 modifiers: Modifiers::NONE,
             }]);
-        }
-    }
-
-    // 说明：PinAction 没有 Debug/PartialEq，用 matches! 断言。
-    // `last_action` 记录最近一次点击帧的返回值。
-    impl Harness {
-        fn last_action(&self) -> Option<PinAction> {
-            self.last_action.take()
         }
     }
 
@@ -1284,7 +1276,7 @@ mod tests {
             text_rects(&out, "分组名称").is_empty(),
             "默认不应显示重命名输入框"
         );
-        assert!(!h.groups[0].collapsed, false);
+        assert!(!h.groups[0].collapsed);
         assert_eq!(h.groups[0].active_idx, 0);
         assert!(
             text_rects(&out, "贴图组 #1").len() >= 1,

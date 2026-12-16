@@ -111,6 +111,10 @@ pub struct RecordConfig {
     pub format: RecordFormat,
     pub max_duration_secs: u32,
     pub gif_max_duration_secs: u32,
+    /// MP4 录制时采集默认播放设备的系统声音。
+    pub capture_system_audio: bool,
+    /// MP4 录制时采集默认麦克风输入。
+    pub capture_microphone: bool,
 }
 
 impl Default for RecordConfig {
@@ -120,6 +124,8 @@ impl Default for RecordConfig {
             format: RecordFormat::Mp4,
             max_duration_secs: 300,
             gif_max_duration_secs: 30,
+            capture_system_audio: true,
+            capture_microphone: false,
         }
     }
 }
@@ -629,6 +635,16 @@ screen_record = "Ctrl+Shift+5"
         assert_eq!(cfg.hotkeys.window_capture, "F5");
         assert_eq!(cfg.hotkeys.pin_clipboard, "F3");
         assert_eq!(cfg.hotkeys.screen_record, "F2");
+    }
+
+    #[test]
+    fn legacy_record_config_uses_audio_defaults() {
+        let (cfg, migrated) = AppConfig::parse_and_migrate(
+            "[record]\nfps = 15\nformat = \"mp4\"\nmax_duration_secs = 300\ngif_max_duration_secs = 30\n",
+        );
+        assert!(!migrated);
+        assert!(cfg.record.capture_system_audio);
+        assert!(!cfg.record.capture_microphone);
     }
 
     #[test]

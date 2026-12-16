@@ -3,6 +3,7 @@
 //! - 3 秒倒计时提示（可取消）
 //! - 录制中悬浮控制条（录制状态、计时、帧数/格式、暂停/继续、结束并保存）
 
+use crate::core::config::RecordConfig;
 use crate::core::recorder::RecordRegion;
 use crate::ui::icons::{Icon, danger_icon_text_button, draw_icon, icon_text_button};
 use crate::ui::theme;
@@ -218,7 +219,7 @@ fn preset_card_width(avail: f32, cols: usize) -> f32 {
 // ───────────────────────── 范围选择窗 ─────────────────────────
 
 const SETUP_W: f32 = 840.0;
-const SETUP_H: f32 = 352.0;
+const SETUP_H: f32 = 390.0;
 const SETUP_PAD_X: i8 = 18;
 const SETUP_PAD_Y: i8 = 14;
 /// 小屏自适应时的最小窗口宽度（再窄三张范围卡会放不下说明文字）。
@@ -313,6 +314,7 @@ pub fn render_record_setup(
     ctx: &egui::Context,
     open: &mut bool,
     info: &RecordSetupInfo<'_>,
+    record: &mut RecordConfig,
 ) -> Option<RecordSetupAction> {
     let layout_id = setup_layout_id();
     if !*open {
@@ -549,6 +551,8 @@ pub fn render_record_setup(
                     }
                 }
 
+                ui.add_space(8.0);
+                audio_capture_row(ui, info, record);
                 ui.add_space(10.0);
 
                 // ── 底部信息条：保存目录 / 热键 / 输出格式 ──
@@ -562,6 +566,152 @@ pub fn render_record_setup(
         ctx.data_mut(|d| d.remove::<SetupLayout>(layout_id));
     }
     action
+}
+
+fn audio_capture_row(ui: &mut Ui, info: &RecordSetupInfo<'_>, record: &mut RecordConfig) {
+    let supports_audio = info.format_ext.eq_ignore_ascii_case("mp4");
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        let (r, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+        draw_icon(
+            ui.painter(),
+            Rect::from_center_size(r.center(), Vec2::splat(14.0)),
+            Icon::Volume,
+            theme::palette().accent_hover,
+            1.8,
+        );
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("音频来源")
+                .size(12.2)
+                .strong()
+                .color(theme::palette().text),
+        );
+        ui.add_space(10.0);
+        let system_changed = compact_audio_toggle(
+            ui,
+            Icon::Volume,
+            "系统声音",
+            &mut record.capture_system_audio,
+            supports_audio,
+            "采集默认播放设备的系统声音（WASAPI）",
+        );
+        let microphone_changed = compact_audio_toggle(
+            ui,
+            Icon::Mic,
+            "麦克风",
+            &mut record.capture_microphone,
+            supports_audio,
+            "采集 Windows 默认麦克风输入",
+        );
+        if system_changed || microphone_changed {
+            ui.ctx().request_repaint();
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let hint = if supports_audio {
+                "可在录制设置中调整"
+            } else {
+                "GIF 不包含音轨"
+            };
+            ui.label(
+                RichText::new(hint)
+                    .size(10.5)
+                    .color(theme::palette().text_muted),
+            );
+        });
+    });
+}
+
+fn compact_audio_toggle(
+    ui: &mut Ui,
+    icon: Icon,
+    title: &str,
+    value: &mut bool,
+    enabled: bool,
+    tooltip: &str,
+) -> bool {
+    let (rect, mut response) = ui.allocate_exact_size(Vec2::new(124.0, 28.0), Sense::click());
+    let id = response.id;
+    let t = ui.ctx().animate_bool(id.with("value"), *value);
+    let hovered = enabled && response.hovered();
+    let fill = if *value {
+        blend(theme::palette().bg_surface, theme::palette().accent, 0.15)
+    } else if hovered {
+        theme::palette().bg_surface_hover
+    } else {
+        theme::palette().bg_inset
+    };
+    let edge = if *value {
+        theme::palette().accent_border
+    } else {
+        theme::palette().border_soft
+    };
+    let text_color = if enabled {
+        if *value {
+            theme::palette().text
+        } else {
+            theme::palette().text_dim
+        }
+    } else {
+        theme::palette().text_muted
+    };
+
+    ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(8),
+        Stroke::new(1.0, edge),
+        egui::StrokeKind::Inside,
+    );
+    draw_icon(
+        ui.painter(),
+        Rect::from_center_size(
+            Pos2::new(rect.min.x + 16.0, rect.center().y),
+            Vec2::splat(14.0),
+        ),
+        icon,
+        if enabled && *value {
+            theme::palette().accent_hover
+        } else {
+            text_color
+        },
+        1.55,
+    );
+    ui.painter().text(
+        Pos2::new(rect.min.x + 29.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::proportional(10.8),
+        text_color,
+    );
+
+    let switch = Rect::from_min_size(
+        Pos2::new(rect.max.x - 34.0, rect.center().y - 8.0),
+        Vec2::new(25.0, 16.0),
+    );
+    let switch_bg = if *value {
+        theme::palette().accent
+    } else {
+        theme::palette().border
+    };
+    ui.painter()
+        .rect_filled(switch, CornerRadius::same(8), switch_bg);
+    let knob_x = egui::lerp(switch.left() + 8.0..=switch.right() - 8.0, t);
+    ui.painter()
+        .circle_filled(Pos2::new(knob_x, switch.center().y), 5.5, Color32::WHITE);
+
+    if !enabled {
+        response = response.on_hover_text("音频轨道仅适用于 MP4 格式");
+    } else {
+        response = response
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(tooltip);
+    }
+    if enabled && response.clicked() {
+        *value = !*value;
+        response.mark_changed();
+    }
+    response.changed()
 }
 
 /// 顶部配置摘要胶囊（格式 / 帧率 / 时长 / 倒计时）。
@@ -1831,7 +1981,7 @@ mod tests {
     fn setup_base_size_matches_design() {
         // 设计目标：约 840×350，小屏最小宽度 740。
         assert!((800.0..=860.0).contains(&SETUP_W));
-        assert!((330.0..=370.0).contains(&SETUP_H));
+        assert!((370.0..=410.0).contains(&SETUP_H));
         assert!(SETUP_MIN_W >= 700.0 && SETUP_MIN_W <= SETUP_W);
     }
 }

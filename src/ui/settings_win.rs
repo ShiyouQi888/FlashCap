@@ -1031,7 +1031,7 @@ fn status_pill_impl(
 }
 
 /// 整行可点击的开关项：标题 + 说明 + 右侧开关；带平滑过渡。
-fn toggle_row(ui: &mut Ui, title: &str, desc: &str, value: &mut bool) -> bool {
+pub fn toggle_row(ui: &mut Ui, title: &str, desc: &str, value: &mut bool) -> bool {
     let (rect, mut resp) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 56.0), Sense::click());
     let hovered = resp.hovered();

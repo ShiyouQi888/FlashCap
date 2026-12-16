@@ -35,6 +35,7 @@
 | 系统托盘与热键 | `tray-icon` (`0.28.0`) + `global-hotkey` (`0.11.0`) | 托盘图标与右键菜单、全局快捷键注册与冲突检测 |
 | 剪贴板输出 | `arboard` (`3.7.0`) | 系统剪贴板位图写入与剪贴板图像读取（直接贴图） |
 | 图像处理与导出 | `image` (`0.25.10`) + `tiny-skia` (`0.12.0`) + `ab_glyph` (`0.2.33`) | PNG/JPG/WebP 编码、矢量标注栅格化、马赛克像素化算法 |
+| 屏幕录制与音频 | `openh264` + `mp4` + `ruaac` + Windows `cpal`/WASAPI | H.264 画面、AAC 音轨、系统声音回环与默认麦克风采集、GIF 编码 |
 | 配置与路径 | `serde` (`1.0`) + `toml` (`1.2`) + `directories` (`6.0`) + `rfd` (`0.18`) | 本地 TOML 配置持久化、标准目录定位、原生另存为对话框 |
 | 日志与诊断 | `tracing` + `tracing-subscriber` | 分级结构化日志与崩溃现场信息记录 |
 
@@ -57,6 +58,8 @@
 │  ├─ state.rs           状态机：Idle ↔ Capturing ↔ Annotating → Output │
 │  ├─ annotation.rs      矢量标注模型、命中测试、50 步撤销重做栈            │
 │  ├─ rasterizer.rs      tiny-skia + ab_glyph + 马赛克物理像素合成器       │
+│  ├─ recorder.rs        后台抓帧、H.264/AAC MP4 封装与 GIF 录制           │
+│  ├─ audio_capture.rs   Windows 默认播放设备回环与麦克风输入采集          │
 │  └─ config.rs          用户配置结构、快捷键定义与 TOML 持久化            │
 ├──────────────────────────────────────────────────────────────────────┤
 │ 平台与采集层 (src/platform/)                                           │
@@ -78,7 +81,7 @@
 | `UI` | `ui::*` | 可折叠小窗口、托盘、全局热键、设置中心 | 历史库抽屉 UI（v1.1） |
 | `SYS` | `platform::win32_ext` + `single_instance` | HiDPI 校正、单实例互斥、崩溃草稿恢复 | 历史记录 SQLite/JSON 索引（v1.1） |
 | `RCG` | `core::ocr` (预留) | 定义 `OcrEngine` Trait 空桩 | 接入本地 ONNX/Windows.Media.Ocr（v1.1） |
-| `REC` | `core::recorder` (预留) | 定义 `ScreenRecorder` Trait 空桩 | WGC + FFmpeg/GIF 编码管线（v1.2） |
+| `REC` | `core::recorder` + `core::audio_capture` | GDI 画面采集、H.264/AAC MP4、GIF、暂停与收尾 | 后续增加设备选择、音量调节与应用级声音源 |
 
 ---
 
@@ -123,6 +126,14 @@ Windows 多显示器常存在混合缩放（例如主屏 4K 150%、副屏 1080p 
    - `Arrow { start, end, color, stroke_width, head_size }`
    - `Text { pos, content, font_size, color, bg_color }`
    - `Mosaic { mode: Rect | Stroke(Vec<Pos2>), block_size, radius }`
+
+### 3.4 屏幕录制音频链路
+
+- 系统声音使用 Windows 默认播放设备的 WASAPI loopback 捕获，麦克风使用默认输入设备；两项来源可独立开关，配置保存在本地。
+- 采集回调只做格式转换与有界缓冲。录制线程将两路音频转换为 48 kHz 立体声并混音，由纯 Rust AAC-LC 编码器生成访问单元，与 H.264 视频轨共同写入 MP4。
+- 暂停期间丢弃音频输入缓冲，恢复后视频与音轨继续写入同一时间线；停止时释放音频设备并完成 AAC 与 MP4 收尾。
+- GIF 不包含音频。应用内媒体预览仍只解码画面，带音轨 MP4 使用系统播放器播放声音。
+- 系统声音默认开启，麦克风默认关闭。任一音源无法启动或运行期间设备中断时，向用户提示设备或 Windows 隐私权限问题，并继续录制画面及可用音源。
 2. **撤销重做栈**：采用状态快照命令模式 `HistoryStack { undo: Vec<Vec<AnnotationItem>>, redo: Vec<Vec<AnnotationItem>>, max_len: 50 }`，上限 200 个标注对象。
 3. **马赛克实现**：对选区对应物理区域按 `block_size`（如 8px / 14px / 22px）计算块均值像素并填充，既支持矩形区域也支持画笔路径涂抹，预览期基于缓存采样实时显示，导出期与 `tiny-skia` 图层一起合成为最终位图。
 
@@ -148,6 +159,8 @@ e:\FlashCap\
     │   ├── mod.rs
     │   ├── config.rs            # TOML 配置读写、默认快捷键、保存规则
     │   ├── state.rs             # 应用状态机与捕获会话上下文
+    │   ├── recorder.rs          # 后台抓帧、H.264/AAC MP4 与 GIF 编码
+    │   ├── audio_capture.rs     # WASAPI 回环与麦克风音频采集
     │   ├── annotation.rs        # 标注数据结构、命中测试、拖拽缩放与撤销栈
     │   ├── rasterizer.rs        # tiny-skia / ab_glyph / 马赛克物理像素合成
     │   └── future_traits.rs     # OCR / 录屏 / 滚动长图预留 Trait

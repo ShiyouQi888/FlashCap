@@ -11,7 +11,7 @@
   <p>
     <img alt="Windows 10 / 11" src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?logo=windows">
     <img alt="Rust Edition 2024" src="https://img.shields.io/badge/Rust-Edition%202024-000000?logo=rust">
-    <img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-6257D9">
+    <img alt="Version 0.2.0" src="https://img.shields.io/badge/version-0.2.0-6257D9">
     <a href="./LICENSE"><img alt="Personal research license" src="https://img.shields.io/badge/license-personal%20research-orange"></a>
   </p>
 </div>
@@ -32,14 +32,14 @@ FlashCap 是一款面向 Windows 的桌面截图与屏幕录制工具。它把�
 
 - 可选择全屏、区域、窗口或常用尺寸预设。尺寸预设支持鼠标跟随预览，选区限制在当前显示器内。
 - 录制前提供 3 秒倒计时，录制中可暂停、继续和结束。
-- 支持 MP4（H.264）与 GIF，可调整帧率和时长上限。
-- 当前录制只包含画面，不采集系统声音或麦克风。
+- MP4 使用 H.264 画面与 AAC 音轨，可独立开关系统声音和麦克风；GIF 仅包含画面。
+- 系统声音默认开启，麦克风默认关闭。麦克风使用 Windows 默认输入设备，采集权限由系统隐私设置控制。
 
 ### OCR 与文件管理
 
 - 使用 Windows 本地 OCR 引擎识别截图文字，可复制识别结果或将文字加入标注。
 - 文件管理页集中查看截图与录屏，支持搜索、筛选、播放、回收站和恢复。
-- MP4 与 GIF 可在应用内预览。
+- MP4 与 GIF 可在应用内预览画面；应用内预览暂不播放音轨，带声音的 MP4 可用系统播放器播放。
 - 悬浮 Dock 提供截图、录屏、贴图、文件管理和设置入口，可拖动、折叠并调整透明度。
 
 ### 外观与隐私
@@ -56,7 +56,7 @@ FlashCap 是一款面向 Windows 的桌面截图与屏幕录制工具。它把�
 2. 解压后运行 `FlashCap.exe`，无需安装向导。
 3. 首次启动后，可从悬浮 Dock、系统托盘或全局快捷键打开功能。
 
-当前发布包为 `FlashCap-v0.1.0-windows-x64.zip`，包含可执行文件、README 与许可证。
+当前发布包为 `FlashCap-v0.2.0-windows-x64.zip`，包含可执行文件、README 与许可证。
 
 ### 系统要求
 
@@ -130,7 +130,8 @@ FlashCap 不要求注册账号。主要数据保存在当前 Windows 用户目�
 - DRM 视频、安全桌面和部分独占全屏内容可能无法正常捕获。
 - 标准权限下，部分管理员窗口受 Windows UIPI 限制。可在系统偏好中请求以管理员身份重启。
 - 滚动长截图依赖目标页面可滚动。动态列表、懒加载和持续变化的内容可能需要手动调整接缝。
-- 录屏当前为无声画面录制。
+- 应用内媒体预览只播放画面。MP4 文件本身包含已启用的 AAC 音轨，可使用系统播放器播放声音。
+- 系统声音通过默认播放设备的 WASAPI 回环采集；麦克风通过默认输入设备采集，是否可用受 Windows 麦克风隐私权限影响。
 - 当前仅提供 Windows x86-64 版本，尚未提供 macOS 或 Linux 构建。
 
 ## 项目结构

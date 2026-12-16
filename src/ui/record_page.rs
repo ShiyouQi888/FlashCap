@@ -2,7 +2,7 @@
 //!
 //! 自包含的录屏配置页面：当前配置摘要、输出格式（MP4 / GIF 双卡片）、帧率与时长
 //! （各自保留上限 + 常用预设 + GIF 20 fps 收敛提示）、保存位置（截断路径 + 文件管理入口
-//! 与目录选择）以及录制流程 / 本地无音频提示。
+//! 与目录选择）以及录制流程 / 音频采集开关。
 //!
 //! 约定：`render_record_page` 在配置发生变化时返回 `true`，由设置中心统一落盘。
 //! 本页不提供「立即开始录制」入口，录制仍由托盘 / 热键 / 悬浮条触发，避免设置窗口被录入画面。
@@ -31,13 +31,14 @@ pub fn render_record_page(
 
     summary_card(ui, config);
     format_card(ui, config);
+    audio_card(ui, config);
     params_card(ui, config);
     output_card(ui, config, cmd_tx);
     callout(
         ui,
         Icon::Shield,
-        "本地处理 · 无音频",
-        "录制全程在本机完成，不上传任何数据；当前版本不采集系统声音与麦克风，成片为无声视频。GIF 体积较大，建议控制在 30 秒内并适当降低帧率。",
+        "音频来源由你控制",
+        "系统声音通过 WASAPI 回环采集，麦克风使用 Windows 默认输入设备；麦克风默认关闭。录制全程在本机处理，不上传数据。音轨仅支持 MP4，GIF 始终为无声动图。",
         theme::palette().success,
     );
 
@@ -50,6 +51,8 @@ struct RecordPageSnapshot {
     fps: u32,
     max_duration_secs: u32,
     gif_max_duration_secs: u32,
+    capture_system_audio: bool,
+    capture_microphone: bool,
     save_dir: std::path::PathBuf,
 }
 
@@ -60,9 +63,44 @@ impl RecordPageSnapshot {
             fps: config.record.fps,
             max_duration_secs: config.record.max_duration_secs,
             gif_max_duration_secs: config.record.gif_max_duration_secs,
+            capture_system_audio: config.record.capture_system_audio,
+            capture_microphone: config.record.capture_microphone,
             save_dir: config.save.default_dir.clone(),
         }
     }
+}
+
+fn audio_card(ui: &mut Ui, config: &mut AppConfig) {
+    let gif = config.record.format == RecordFormat::Gif;
+    card(
+        ui,
+        Icon::Volume,
+        "音频来源",
+        "系统声音和麦克风可独立开关；音频会与画面合并为 MP4 文件。",
+        |ui| {
+            if gif {
+                inline_note(
+                    ui,
+                    Icon::Info,
+                    "当前格式为 GIF，音频开关只对 MP4 生效；切换格式后会保留此设置。",
+                    theme::palette().text_muted,
+                );
+                ui.add_space(4.0);
+            }
+            crate::ui::settings_win::toggle_row(
+                ui,
+                "系统声音",
+                "采集当前默认播放设备的声音，使用 Windows WASAPI 回环接口",
+                &mut config.record.capture_system_audio,
+            );
+            crate::ui::settings_win::toggle_row(
+                ui,
+                "麦克风",
+                "采集 Windows 默认输入设备；若无法启动，请检查麦克风隐私权限",
+                &mut config.record.capture_microphone,
+            );
+        },
+    );
 }
 
 // ───────────────────────── 摘要卡 ─────────────────────────
