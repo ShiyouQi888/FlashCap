@@ -22,6 +22,8 @@ pub enum ScrollPhase {
         next_step_at: Instant,
         no_change_streak: u32,
         status_note: String,
+        /// 为本帧注入的滚轮格数，供拼接器按 px_per_notch 推算滚动量
+        last_notches: u32,
     },
     Calibrating {
         stitcher: ScrollStitcher,
@@ -56,6 +58,7 @@ impl ScrollCaptureSession {
                 next_step_at: Instant::now() + Duration::from_millis(160),
                 no_change_streak: 0,
                 status_note: "正在初始化滚动长截图...".to_string(),
+                last_notches: 0,
             },
         }
     }
@@ -69,10 +72,15 @@ pub enum ScrollAction {
 
 /// 依选区高度换算每步滚轮量：目标每步滚动约 1/3 选区高度，
 /// 保证相邻帧有足够重叠供匹配。按「一格滚轮 ≈ 100 物理像素」估算，限 1~6 格。
-fn step_wheel_delta(phys_h: u32) -> i32 {
-    let target_px = (phys_h as f32 / 3.0).clamp(60.0, 600.0);
-    let notches = (target_px / 100.0).round().clamp(1.0, 6.0) as i32;
-    -120 * notches
+fn wheel_notches(phys_h: u32) -> u32 {
+    let _ = phys_h;
+    // 固定 1 格/步：滚动量小且稳定（约 100px），保证相邻帧充足重叠，
+    // 让基于滚轮量的拼接预测可靠，避免快速滚动导致的错位长图。
+    1
+}
+
+fn wheel_delta(phys_h: u32) -> i32 {
+    -(120 * wheel_notches(phys_h) as i32)
 }
 
 pub fn step_scroll_capture_logic(ctx: &egui::Context, session: &mut ScrollCaptureSession) {
@@ -86,6 +94,7 @@ pub fn step_scroll_capture_logic(ctx: &egui::Context, session: &mut ScrollCaptur
         next_step_at,
         no_change_streak,
         status_note,
+        last_notches,
     } = &mut session.phase
     else {
         return;
@@ -104,7 +113,7 @@ pub fn step_scroll_capture_logic(ctx: &egui::Context, session: &mut ScrollCaptur
     // 捕获当前区域画面
     match capture_screen_region_rgba(*phys_x, *phys_y, *phys_w, *phys_h) {
         Ok(frame) => {
-            let push_res = stitcher.push_frame(frame);
+            let push_res = stitcher.push_frame_with_hint(frame, Some(*last_notches), None);
             match push_res {
                 StitchPushResult::Appended => {
                     *no_change_streak = 0;
@@ -116,7 +125,8 @@ pub fn step_scroll_capture_logic(ctx: &egui::Context, session: &mut ScrollCaptur
                     // 向下注入鼠标滚轮事件，等待目标窗口滚动并重绘
                     let cx = *phys_x + (*phys_w as i32 / 2);
                     let cy = *phys_y + (*phys_h as i32 / 2);
-                    let wheel = step_wheel_delta(*phys_h);
+                    *last_notches = wheel_notches(*phys_h);
+                    let wheel = wheel_delta(*phys_h);
                     send_mouse_wheel_at(cx, cy, wheel);
                     *next_step_at = Instant::now() + Duration::from_millis(280);
                     ctx.request_repaint_after(Duration::from_millis(285));
@@ -135,7 +145,8 @@ pub fn step_scroll_capture_logic(ctx: &egui::Context, session: &mut ScrollCaptur
                     *status_note = "未检测到变化，再次尝试滚动...".to_string();
                     let cx = *phys_x + (*phys_w as i32 / 2);
                     let cy = *phys_y + (*phys_h as i32 / 2);
-                    send_mouse_wheel_at(cx, cy, step_wheel_delta(*phys_h));
+                    *last_notches = wheel_notches(*phys_h);
+                    send_mouse_wheel_at(cx, cy, wheel_delta(*phys_h));
                     *next_step_at = Instant::now() + Duration::from_millis(320);
                     ctx.request_repaint_after(Duration::from_millis(325));
                 }
