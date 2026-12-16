@@ -17,6 +17,8 @@ pub enum StitchPushResult {
     Appended,
     NoChange,
     MaxHeightReached,
+    /// 帧间无法可靠对齐；调用方应停止并提示，避免产出错位长图。
+    UnreliableMatch,
 }
 
 pub struct ScrollStitcher {
@@ -25,6 +27,8 @@ pub struct ScrollStitcher {
     stitched: Option<RgbaImage>,
     pub total_height: u32,
     pub width: u32,
+    /// 上次成功匹配的滚动步长（物理行），作为本帧的连续性先验。
+    last_shift: Option<u32>,
 }
 
 impl ScrollStitcher {
@@ -35,6 +39,7 @@ impl ScrollStitcher {
             stitched: None,
             total_height: 0,
             width: 0,
+            last_shift: None,
         }
     }
 
@@ -84,19 +89,31 @@ impl ScrollStitcher {
             return StitchPushResult::NoChange;
         }
 
-        let match_res = find_best_vertical_overlap(prev, &frame, sticky_top, sticky_bottom);
+        let match_res = find_best_vertical_overlap(
+            prev,
+            &frame,
+            sticky_top,
+            sticky_bottom,
+            self.last_shift,
+        );
+        if !match_res.reliable {
+            // 无法可靠对齐：保留已拼接结果，交给调用方停止，避免错位帧被硬拼进去。
+            return StitchPushResult::UnreliableMatch;
+        }
         let append_rows = match_res.append_rows;
         if append_rows == 0 {
             return StitchPushResult::NoChange;
         }
 
         let avail = MAX_SCROLL_STITCH_HEIGHT.saturating_sub(self.total_height);
-        let actual_append = append_rows.min(avail);
-        if actual_append == 0 {
+        // 剩余空间不足以容纳完整一帧时直接结束：强行截断会取错源行起点，
+        // 造成尾部约一帧高度的重复 / 错位。
+        if avail < append_rows {
             return StitchPushResult::MaxHeightReached;
         }
+        let actual_append = append_rows;
 
-        // 从 frame 的拼接处追加实际新增行
+        // 从 frame 的拼接处追加完整的新增行
         let src_start_y = h - sticky_bottom - actual_append;
         let current = self.stitched.as_ref().unwrap();
         let new_total_h = self.total_height + actual_append;
@@ -141,6 +158,7 @@ impl ScrollStitcher {
         self.total_height = new_total_h;
         self.stitched = Some(next_canvas);
         self.frames.push(frame);
+        self.last_shift = Some(append_rows);
 
         if self.total_height >= MAX_SCROLL_STITCH_HEIGHT {
             StitchPushResult::MaxHeightReached
@@ -195,6 +213,7 @@ struct OverlapMatch {
     overlap_rows: u32,
     append_rows: u32,
     mae: f32,
+    reliable: bool,
 }
 
 fn detect_sticky_top(prev: &RgbaImage, next: &RgbaImage) -> u32 {
@@ -230,56 +249,81 @@ fn find_best_vertical_overlap(
     next: &RgbaImage,
     sticky_top: u32,
     sticky_bottom: u32,
+    last_shift: Option<u32>,
 ) -> OverlapMatch {
     let h = prev.height();
     let body_start = sticky_top;
     let body_end = h - sticky_bottom;
     let body_h = body_end.saturating_sub(body_start);
-    let min_overlap = (body_h / 6).clamp(16, 48);
-    let max_shift = body_h.saturating_sub(min_overlap);
 
-    let mut best_shift = body_h;
+    // 允许很小的重叠（最低 8 行）：快速滚动时帧间重叠可能只有十几像素。
+    let min_overlap = (body_h / 16).clamp(8, 24);
+    if body_h <= min_overlap {
+        return OverlapMatch {
+            overlap_rows: 0,
+            append_rows: body_h,
+            mae: f32::MAX,
+            reliable: false,
+        };
+    }
+    let max_shift = body_h - min_overlap;
+
+    // 关键：不能让「重叠行数多」天然占优——大重叠时两帧大部分像素相同，
+    // MAE 偏低会让小 shift 总是胜出。对每个候选只在固定长度的重叠带上比较，
+    // 使不同 shift 的评分口径一致。
+    let band = min_overlap.max(12).min((body_h / 2).max(12));
+    let eval = |shift: u32| -> f32 {
+        let overlap = band.min(body_h - shift);
+        let tail = (body_h - shift).saturating_sub(overlap);
+        let prev_y = body_start + shift + tail;
+        let next_y = body_start + tail;
+        sampled_band_mae(prev, prev_y, next, next_y, overlap, 24)
+    };
+
+    let mut best_shift = max_shift;
     let mut best_mae = f32::MAX;
-
-    // 粗扫 + 精扫，在保持高精度同时将单帧拼接耗时控制在 < 5ms
-    let mut shift = 8u32;
+    let mut shift = 1u32;
     while shift <= max_shift {
-        let overlap = body_h - shift;
-        let prev_y = body_start + shift;
-        let next_y = body_start;
-        let mae = sampled_band_mae(prev, prev_y, next, next_y, overlap, 24);
+        let mae = eval(shift);
         if mae < best_mae {
             best_mae = mae;
             best_shift = shift;
         }
-        shift += 2;
+        shift += 1;
     }
 
-    // 局部 ±2px 逐像素精扫
-    let fine_lo = best_shift.saturating_sub(2).max(1);
-    let fine_hi = (best_shift + 2).min(max_shift);
-    for s in fine_lo..=fine_hi {
-        let overlap = body_h - s;
-        let mae = sampled_band_mae(prev, body_start + s, next, body_start, overlap, 24);
-        if mae < best_mae {
-            best_mae = mae;
-            best_shift = s;
+    // 连续性约束：有上次步长时，若全局最优偏离很多，但上次步长附近 MAE 同样低，
+    // 采信后者，抑制「周期纹理错开一个周期」的相似但错误匹配。
+    if let Some(ls) = last_shift {
+        let center = ls.clamp(1, max_shift);
+        let lo = center.saturating_sub(3).max(1);
+        let hi = (center + 3).min(max_shift);
+        let mut near_mae = f32::MAX;
+        let mut near_shift = center;
+        for x in lo..=hi {
+            let mae = eval(x);
+            if mae < near_mae {
+                near_mae = mae;
+                near_shift = x;
+            }
+        }
+        let far = (best_shift as i64 - ls as i64).abs() > (ls / 4).max(8) as i64;
+        if far && near_mae <= best_mae + 3.0 {
+            best_shift = near_shift;
+            best_mae = near_mae;
         }
     }
 
-    if best_mae > 26.0 {
-        // 未找到可靠重叠区，按整段主体追加并标记低置信度
-        return OverlapMatch {
-            overlap_rows: 0,
-            append_rows: body_h,
-            mae: best_mae,
-        };
-    }
-
+    let overlap_rows = body_h - best_shift;
+    // 首帧没有连续性先验，用更严格的阈值抑制周期纹理的假匹配；
+    // 后续帧有先验校验，可容忍稍高的 MAE（如抗锯齿/动态内容）。
+    let mae_limit = if last_shift.is_some() { 26.0 } else { 12.0 };
+    let reliable = best_mae <= mae_limit && overlap_rows >= min_overlap;
     OverlapMatch {
-        overlap_rows: body_h - best_shift,
+        overlap_rows,
         append_rows: best_shift,
         mae: best_mae,
+        reliable,
     }
 }
 

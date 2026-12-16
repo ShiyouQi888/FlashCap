@@ -67,6 +67,14 @@ pub enum ScrollAction {
     FinishCopy(RgbaImage),
 }
 
+/// 依选区高度换算每步滚轮量：目标每步滚动约 1/3 选区高度，
+/// 保证相邻帧有足够重叠供匹配。按「一格滚轮 ≈ 100 物理像素」估算，限 1~6 格。
+fn step_wheel_delta(phys_h: u32) -> i32 {
+    let target_px = (phys_h as f32 / 3.0).clamp(60.0, 600.0);
+    let notches = (target_px / 100.0).round().clamp(1.0, 6.0) as i32;
+    -120 * notches
+}
+
 pub fn step_scroll_capture_logic(ctx: &egui::Context, session: &mut ScrollCaptureSession) {
     let ScrollPhase::Capturing {
         phys_x,
@@ -108,7 +116,8 @@ pub fn step_scroll_capture_logic(ctx: &egui::Context, session: &mut ScrollCaptur
                     // 向下注入鼠标滚轮事件，等待目标窗口滚动并重绘
                     let cx = *phys_x + (*phys_w as i32 / 2);
                     let cy = *phys_y + (*phys_h as i32 / 2);
-                    send_mouse_wheel_at(cx, cy, -360);
+                    let wheel = step_wheel_delta(*phys_h);
+                    send_mouse_wheel_at(cx, cy, wheel);
                     *next_step_at = Instant::now() + Duration::from_millis(280);
                     ctx.request_repaint_after(Duration::from_millis(285));
                 }
@@ -126,7 +135,7 @@ pub fn step_scroll_capture_logic(ctx: &egui::Context, session: &mut ScrollCaptur
                     *status_note = "未检测到变化，再次尝试滚动...".to_string();
                     let cx = *phys_x + (*phys_w as i32 / 2);
                     let cy = *phys_y + (*phys_h as i32 / 2);
-                    send_mouse_wheel_at(cx, cy, -420);
+                    send_mouse_wheel_at(cx, cy, step_wheel_delta(*phys_h));
                     *next_step_at = Instant::now() + Duration::from_millis(320);
                     ctx.request_repaint_after(Duration::from_millis(325));
                 }
@@ -135,6 +144,20 @@ pub fn step_scroll_capture_logic(ctx: &egui::Context, session: &mut ScrollCaptur
                         session,
                         format!("已达到单图高度上限 {} px", MAX_SCROLL_STITCH_HEIGHT),
                     );
+                }
+                StitchPushResult::UnreliableMatch => {
+                    // 连续两次无法可靠对齐则停止，保留已拼好的部分并提示放慢滚动。
+                    *no_change_streak += 1;
+                    if *no_change_streak >= 2 {
+                        transition_to_calibrating(
+                            session,
+                            "画面滚动过快无法对齐，已保留已采集部分（可放慢滚动重试）".to_string(),
+                        );
+                    } else {
+                        *status_note = "画面变化过快，正在重新对齐...".to_string();
+                        *next_step_at = Instant::now() + Duration::from_millis(200);
+                        ctx.request_repaint_after(Duration::from_millis(205));
+                    }
                 }
             }
         }
