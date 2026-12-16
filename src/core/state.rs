@@ -1,6 +1,4 @@
-use crate::core::annotation::{
-    AnnotationStore, AnnotationTool, PixelPoint, PixelRect, RgbaColor,
-};
+use crate::core::annotation::{AnnotationStore, AnnotationTool, PixelPoint, PixelRect, RgbaColor};
 use crate::core::config::WatermarkConfig;
 use crate::platform::capture::{MonitorInfo, WindowRectInfo};
 use image::RgbaImage;
@@ -47,6 +45,13 @@ pub struct TextDraft {
     pub request_focus: bool,
 }
 
+/// 固定尺寸录制预设的鼠标定位模式；鼠标可在所有显示器间移动。
+#[derive(Debug, Clone, Copy)]
+pub struct RecordPresetPlacement {
+    pub width: u32,
+    pub height: u32,
+}
+
 pub struct CaptureSession {
     pub mode: CaptureMode,
     /// 虚拟桌面物理坐标起点与总尺寸
@@ -71,6 +76,8 @@ pub struct CaptureSession {
     /// v1.2 录制范围选择模式：覆盖层仅用于单击窗口 / 拖动框选录制区域，确认后直接开始录制，
     /// 不进入截图标注工具栏。
     pub record_select: bool,
+    /// 固定尺寸录制预设：先显示跟随鼠标的选区预览，单击确认后开始倒计时。
+    pub record_preset: Option<RecordPresetPlacement>,
 }
 
 impl CaptureSession {
@@ -100,12 +107,10 @@ impl CaptureSession {
 #[derive(Debug, Clone)]
 pub enum AppCommand {
     TriggerCapture(CaptureMode),
-    /// 发起屏幕录制：直接进入跟随鼠标的窗口/区域选择，确认后开始
+    /// 打开屏幕录制选项，选择范围或尺寸后开始
     StartRecording,
-    /// 打开录制范围与参数面板（全屏/所有显示器/尺寸预设等高级入口）
+    /// 打开录制范围与参数面板
     OpenRecordSetup,
-    /// v1.2：直接录制当前光标所在显示器
-    RecordCurrentMonitor,
     PinFromClipboard,
     /// 从剪贴板粘贴图像并进入标注编辑器
     PasteToEditor,

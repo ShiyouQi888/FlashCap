@@ -335,8 +335,8 @@ pub fn render_files_page(
 
     // ── 工具栏：文件统计 + 筛选 / 搜索 / 清空回收站 ──
     Frame::NONE
-        .fill(theme::BG_SURFACE)
-        .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
+        .fill(theme::palette().bg_surface)
+        .stroke(Stroke::new(1.0, theme::palette().border_soft))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::symmetric(16, 12))
         .show(ui, |ui| {
@@ -349,7 +349,7 @@ pub fn render_files_page(
                     RichText::new("文件库")
                         .size(13.2)
                         .strong()
-                        .color(theme::TEXT),
+                        .color(theme::palette().text),
                 );
                 ui.add_space(8.0);
                 ui.label(
@@ -357,7 +357,7 @@ pub fn render_files_page(
                         "截图 {img_active} · 录屏 {vid_active} · 回收站 {trash_count}"
                     ))
                     .size(11.4)
-                    .color(theme::TEXT_DIM),
+                    .color(theme::palette().text_dim),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -372,21 +372,15 @@ pub fn render_files_page(
 
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
-                filter_tabs(
-                    ui,
-                    &mut state.filter,
-                    img_active,
-                    vid_active,
-                    trash_count,
-                );
+                filter_tabs(ui, &mut state.filter, img_active, vid_active, trash_count);
                 let _ = ui.add_sized(
                     [170.0, 30.0],
                     TextEdit::singleline(&mut state.query)
                         .hint_text("搜索文件名 / 日期 / 来源")
                         .margin(Margin::symmetric(9, 5))
                         .font(egui::TextStyle::Body)
-                        .text_color(theme::TEXT)
-                        .background_color(theme::BG_INSET),
+                        .text_color(theme::palette().text)
+                        .background_color(theme::palette().bg_inset),
                 );
                 if state.filter == FilesFilter::Trash
                     && trash_count > 0
@@ -433,10 +427,14 @@ pub fn render_files_page(
         let mut do_confirm = false;
         let mut do_cancel = false;
         Frame::NONE
-            .fill(blend_color(theme::BG_SURFACE, theme::WARNING, 0.07))
+            .fill(blend_color(
+                theme::palette().bg_surface,
+                theme::palette().warning,
+                0.07,
+            ))
             .stroke(Stroke::new(
                 1.0,
-                blend_color(theme::BORDER_SOFT, theme::WARNING, 0.34),
+                blend_color(theme::palette().border_soft, theme::palette().warning, 0.34),
             ))
             .corner_radius(CornerRadius::same(10))
             .inner_margin(Margin::symmetric(12, 9))
@@ -450,13 +448,13 @@ pub fn render_files_page(
                         ui.painter(),
                         Rect::from_center_size(r.center(), Vec2::splat(16.0)),
                         Icon::Warning,
-                        theme::WARNING,
+                        theme::palette().warning,
                         1.7,
                     );
                     ui.label(
                         RichText::new(&confirm.text)
                             .size(11.6)
-                            .color(theme::TEXT),
+                            .color(theme::palette().text),
                     );
                     if icon_text_button(ui, Icon::Close, "取消", false).clicked() {
                         do_cancel = true;
@@ -535,8 +533,8 @@ pub fn render_files_page(
     let mut clicked: Option<FileKey> = None;
 
     Frame::NONE
-        .fill(theme::BG_SURFACE)
-        .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
+        .fill(theme::palette().bg_surface)
+        .stroke(Stroke::new(1.0, theme::palette().border_soft))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::symmetric(14, 14))
         .show(ui, |ui| {
@@ -581,12 +579,11 @@ pub fn render_files_page(
                 );
 
                 ui.add_space(12.0);
-                let (divider, _) =
-                    ui.allocate_exact_size(Vec2::new(1.0, pane_h), Sense::hover());
+                let (divider, _) = ui.allocate_exact_size(Vec2::new(1.0, pane_h), Sense::hover());
                 ui.painter().rect_filled(
                     divider,
                     CornerRadius::same(0),
-                    theme::BORDER_SOFT,
+                    theme::palette().border_soft,
                 );
                 ui.add_space(12.0);
 
@@ -642,12 +639,7 @@ pub fn render_files_page(
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.spacing_mut().item_spacing = Vec2::new(0.0, 8.0);
-                                action = render_preview(
-                                    ui,
-                                    state,
-                                    selected_item.as_ref(),
-                                    pane_h,
-                                );
+                                action = render_preview(ui, state, selected_item.as_ref(), pane_h);
                             });
 
                         if let Some(action) = action {
@@ -682,7 +674,10 @@ fn filter_tabs(
     trash_count: usize,
 ) -> bool {
     let options = [
-        (FilesFilter::All, format!("全部 {}", img_active + vid_active)),
+        (
+            FilesFilter::All,
+            format!("全部 {}", img_active + vid_active),
+        ),
         (FilesFilter::Images, format!("截图 {img_active}")),
         (FilesFilter::Videos, format!("录屏 {vid_active}")),
         (FilesFilter::Trash, format!("回收站 {trash_count}")),
@@ -700,17 +695,16 @@ fn filter_tabs(
                 + 20.0
         })
         .collect();
-    let total_w: f32 = widths.iter().sum::<f32>()
-        + pad * 2.0
-        + (options.len().saturating_sub(1) as f32) * 2.0;
+    let total_w: f32 =
+        widths.iter().sum::<f32>() + pad * 2.0 + (options.len().saturating_sub(1) as f32) * 2.0;
     let (_, rect) = ui.allocate_space(Vec2::new(total_w, h));
     {
         let p = ui.painter();
-        p.rect_filled(rect, CornerRadius::same(9), theme::BG_INSET);
+        p.rect_filled(rect, CornerRadius::same(9), theme::palette().bg_inset);
         p.rect_stroke(
             rect,
             CornerRadius::same(9),
-            Stroke::new(1.0, theme::BORDER_SOFT),
+            Stroke::new(1.0, theme::palette().border_soft),
             egui::StrokeKind::Inside,
         );
     }
@@ -718,10 +712,7 @@ fn filter_tabs(
     let mut x = rect.min.x + pad;
     for (i, (value, label)) in options.iter().enumerate() {
         let w = widths[i];
-        let seg = Rect::from_min_size(
-            Pos2::new(x, rect.min.y + pad),
-            Vec2::new(w, h - pad * 2.0),
-        );
+        let seg = Rect::from_min_size(Pos2::new(x, rect.min.y + pad), Vec2::new(w, h - pad * 2.0));
         let id = ui.make_persistent_id(("files_filter_tab", i));
         let resp = ui
             .interact(seg, id, Sense::click())
@@ -730,20 +721,26 @@ fn filter_tabs(
         {
             let p = ui.painter();
             if selected {
-                p.rect_filled(seg, CornerRadius::same(7), theme::ACCENT);
+                p.rect_filled(seg, CornerRadius::same(7), theme::palette().accent_soft);
+                p.rect_stroke(
+                    seg,
+                    CornerRadius::same(7),
+                    Stroke::new(1.0, theme::palette().accent_border),
+                    egui::StrokeKind::Inside,
+                );
             } else if resp.hovered() {
-                p.rect_filled(seg, CornerRadius::same(7), theme::BG_HOVER);
+                p.rect_filled(seg, CornerRadius::same(7), theme::palette().bg_hover);
             }
             if resp.has_focus() {
                 p.rect_stroke(
                     seg,
                     CornerRadius::same(7),
                     Stroke::new(
-                        1.0,
+                        2.0,
                         if selected {
-                            Color32::from_rgb(191, 219, 254)
+                            theme::palette().accent_focus
                         } else {
-                            theme::ACCENT_BORDER
+                            theme::palette().accent_focus
                         },
                     ),
                     egui::StrokeKind::Inside,
@@ -755,11 +752,11 @@ fn filter_tabs(
                 label.as_str(),
                 font.clone(),
                 if selected {
-                    Color32::WHITE
+                    theme::palette().accent_hover
                 } else if resp.hovered() {
-                    theme::TEXT
+                    theme::palette().text
                 } else {
-                    theme::TEXT_DIM
+                    theme::palette().text_dim
                 },
             );
         }
@@ -785,33 +782,33 @@ fn file_row(ui: &mut Ui, item: &FileItem, selected: bool) -> Response {
         FileItem::Video(e) => e.trashed,
     };
     let (tone, icon) = match item {
-        FileItem::Image(_) => (theme::ACCENT_HOVER, Icon::Image),
-        FileItem::Video(_) => (theme::DANGER, Icon::Play),
+        FileItem::Image(_) => (theme::palette().accent_hover, Icon::Image),
+        FileItem::Video(_) => (theme::palette().danger, Icon::Play),
     };
 
     {
         let p = ui.painter();
         let cr = CornerRadius::same(8);
         if selected {
-            p.rect_filled(rect, cr, theme::ACCENT_SOFT);
+            p.rect_filled(rect, cr, theme::palette().accent_soft);
             p.rect_filled(
                 Rect::from_min_size(
                     Pos2::new(rect.min.x + 2.0, rect.center().y - 11.0),
                     Vec2::new(3.0, 22.0),
                 ),
                 CornerRadius::same(2),
-                theme::ACCENT,
+                theme::palette().accent,
             );
         } else if pressed {
-            p.rect_filled(rect, cr, theme::BG_PRESSED);
+            p.rect_filled(rect, cr, theme::palette().bg_pressed);
         } else if hovered {
-            p.rect_filled(rect, cr, theme::BG_SURFACE_HOVER);
+            p.rect_filled(rect, cr, theme::palette().bg_surface_hover);
         }
         if focused {
             p.rect_stroke(
                 rect,
                 cr,
-                Stroke::new(1.0, theme::ACCENT_BORDER),
+                Stroke::new(1.0, theme::palette().accent_border),
                 egui::StrokeKind::Inside,
             );
         }
@@ -823,7 +820,7 @@ fn file_row(ui: &mut Ui, item: &FileItem, selected: bool) -> Response {
         p.rect_filled(
             badge,
             CornerRadius::same(7),
-            blend_color(theme::BG_SURFACE, tone, 0.16),
+            blend_color(theme::palette().bg_surface, tone, 0.16),
         );
         draw_icon(
             p,
@@ -836,11 +833,11 @@ fn file_row(ui: &mut Ui, item: &FileItem, selected: bool) -> Response {
         let text_x = rect.min.x + 42.0;
         let text_w = (rect.max.x - text_x - 6.0).max(40.0);
         let title_color = if selected {
-            theme::TEXT
+            theme::palette().text
         } else if trashed {
-            theme::TEXT_DIM
+            theme::palette().text_dim
         } else {
-            theme::TEXT
+            theme::palette().text
         };
         let title = p.layout_job(trunc_job(
             &item.file_name(),
@@ -851,7 +848,7 @@ fn file_row(ui: &mut Ui, item: &FileItem, selected: bool) -> Response {
         let meta = p.layout_job(trunc_job(
             &item.meta_line(),
             FontId::proportional(10.6),
-            theme::TEXT_DIM,
+            theme::palette().text_dim,
             text_w,
         ));
         let total_h = title.size().y + 2.0 + meta.size().y;
@@ -860,7 +857,7 @@ fn file_row(ui: &mut Ui, item: &FileItem, selected: bool) -> Response {
         p.galley(
             Pos2::new(text_x, top + title.size().y + 2.0),
             meta,
-            theme::TEXT_DIM,
+            theme::palette().text_dim,
         );
     }
 
@@ -901,14 +898,23 @@ fn empty_files(ui: &mut Ui, filter: FilesFilter, query: &str) {
             ui.painter(),
             Rect::from_center_size(r.center(), Vec2::splat(26.0)),
             Icon::Folder,
-            theme::TEXT_MUTED,
+            theme::palette().text_muted,
             1.8,
         );
         ui.add_space(6.0);
-        ui.label(RichText::new(title).size(12.0).color(theme::TEXT_DIM));
+        ui.label(
+            RichText::new(title)
+                .size(12.0)
+                .color(theme::palette().text_dim),
+        );
         ui.add_space(2.0);
         ui.add(
-            Label::new(RichText::new(hint).size(10.8).color(theme::TEXT_MUTED)).wrap(),
+            Label::new(
+                RichText::new(hint)
+                    .size(10.8)
+                    .color(theme::palette().text_muted),
+            )
+            .wrap(),
         );
     });
 }
@@ -929,20 +935,20 @@ fn render_preview(
                 ui.painter(),
                 Rect::from_center_size(r.center(), Vec2::splat(28.0)),
                 Icon::Image,
-                theme::TEXT_MUTED,
+                theme::palette().text_muted,
                 1.8,
             );
             ui.add_space(6.0);
             ui.label(
                 RichText::new("选择左侧文件以查看或播放")
                     .size(12.0)
-                    .color(theme::TEXT_DIM),
+                    .color(theme::palette().text_dim),
             );
             ui.add_space(2.0);
             ui.label(
                 RichText::new("截图与录屏文件都会显示在文件库中")
                     .size(10.8)
-                    .color(theme::TEXT_MUTED),
+                    .color(theme::palette().text_muted),
             );
         });
         return None;
@@ -964,7 +970,7 @@ fn render_image_preview(
     preview_header(
         ui,
         Icon::Image,
-        theme::ACCENT_HOVER,
+        theme::palette().accent_hover,
         &entry.image_file,
         &format!(
             "截图{} · {} · {}×{}",
@@ -983,7 +989,7 @@ fn render_image_preview(
             ui.label(
                 RichText::new("历史图像文件已缺失或无法读取")
                     .size(11.6)
-                    .color(theme::WARNING),
+                    .color(theme::palette().warning),
             );
             if danger_icon_text_button(ui, Icon::Trash, "移除此失效记录").clicked() {
                 action = Some(PreviewAction::RemoveRecord);
@@ -1022,7 +1028,7 @@ fn render_image_preview(
         ui.label(
             RichText::new("原始快照可能被手动删除或移动，可移除这条失效记录后继续管理其他文件。")
                 .size(11.4)
-                .color(theme::TEXT_DIM),
+                .color(theme::palette().text_dim),
         );
         return action;
     }
@@ -1036,8 +1042,8 @@ fn render_image_preview(
         let scale = (max_w / img_w).min(media_h / img_h).min(1.0);
         let size = Vec2::new((img_w * scale).max(16.0), (img_h * scale).max(16.0));
         Frame::NONE
-            .fill(theme::BG_INSET)
-            .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
+            .fill(theme::palette().bg_inset)
+            .stroke(Stroke::new(1.0, theme::palette().border_soft))
             .corner_radius(CornerRadius::same(8))
             .inner_margin(Margin::same(8))
             .show(ui, |ui| {
@@ -1052,7 +1058,7 @@ fn render_image_preview(
         ui.label(
             RichText::new("正在读取图像…")
                 .size(11.6)
-                .color(theme::TEXT_DIM),
+                .color(theme::palette().text_dim),
         );
     }
 
@@ -1061,7 +1067,7 @@ fn render_image_preview(
         Label::new(
             RichText::new(format!("归档时间：{}", entry.display_time))
                 .size(11.2)
-                .color(theme::TEXT_DIM),
+                .color(theme::palette().text_dim),
         )
         .wrap(),
     );
@@ -1069,7 +1075,7 @@ fn render_image_preview(
         ui.label(
             RichText::new("该截图在回收站中；还原后会回到截图库。")
                 .size(10.8)
-                .color(theme::TEXT_MUTED),
+                .color(theme::palette().text_muted),
         );
     }
     action
@@ -1089,7 +1095,7 @@ fn render_video_preview(
     preview_header(
         ui,
         Icon::Play,
-        theme::DANGER,
+        theme::palette().danger,
         &file_name,
         &format!(
             "录屏{} · {} · {}",
@@ -1107,7 +1113,7 @@ fn render_video_preview(
             ui.label(
                 RichText::new("录屏文件已缺失或已被移动")
                     .size(11.6)
-                    .color(theme::WARNING),
+                    .color(theme::palette().warning),
             );
             if danger_icon_text_button(ui, Icon::Trash, "移除此失效记录").clicked() {
                 action = Some(PreviewAction::RemoveRecord);
@@ -1146,7 +1152,7 @@ fn render_video_preview(
         ui.label(
             RichText::new("文件可能已被移动或删除，可移除这条失效记录；不会影响其他文件。")
                 .size(11.4)
-                .color(theme::TEXT_DIM),
+                .color(theme::palette().text_dim),
         );
         return action;
     }
@@ -1160,8 +1166,8 @@ fn render_video_preview(
                 let scale = (max_w / fw).min(media_h / fh).min(1.0);
                 let size = Vec2::new((fw * scale).max(16.0), (fh * scale).max(16.0));
                 Frame::NONE
-                    .fill(theme::BG_INSET)
-                    .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
+                    .fill(theme::palette().bg_inset)
+                    .stroke(Stroke::new(1.0, theme::palette().border_soft))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::same(8))
                     .show(ui, |ui| {
@@ -1174,8 +1180,8 @@ fn render_video_preview(
                     });
             } else {
                 Frame::NONE
-                    .fill(theme::BG_INSET)
-                    .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
+                    .fill(theme::palette().bg_inset)
+                    .stroke(Stroke::new(1.0, theme::palette().border_soft))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::same(8))
                     .show(ui, |ui| {
@@ -1186,7 +1192,7 @@ fn render_video_preview(
                             ui.label(
                                 RichText::new("正在准备播放…")
                                     .size(12.0)
-                                    .color(theme::TEXT_DIM),
+                                    .color(theme::palette().text_dim),
                             );
                         });
                     });
@@ -1212,7 +1218,7 @@ fn render_video_preview(
             ui.label(
                 RichText::new(progress_text)
                     .size(11.0)
-                    .color(theme::TEXT_DIM),
+                    .color(theme::palette().text_dim),
             );
         }
     } else {
@@ -1224,7 +1230,7 @@ fn render_video_preview(
             ui.label(
                 RichText::new("点击封面或「播放」可在应用内播放（无音频，1× 速度）")
                     .size(10.8)
-                    .color(theme::TEXT_MUTED),
+                    .color(theme::palette().text_muted),
             );
         }
     }
@@ -1234,7 +1240,7 @@ fn render_video_preview(
         Label::new(
             RichText::new(video_meta_line(entry))
                 .size(11.2)
-                .color(theme::TEXT_DIM),
+                .color(theme::palette().text_dim),
         )
         .wrap(),
     );
@@ -1246,7 +1252,7 @@ fn render_video_preview(
         &path_text,
         ui.available_width().max(80.0),
         10.6,
-        theme::TEXT_MUTED,
+        theme::palette().text_muted,
         Some(&full_path),
     );
     action
@@ -1261,11 +1267,11 @@ fn video_cover(ui: &mut Ui, format: &str) -> bool {
     {
         let p = ui.painter();
         let fill = if pressed {
-            theme::BG_PRESSED
+            theme::palette().bg_pressed
         } else if hovered {
-            theme::BG_SURFACE_HOVER
+            theme::palette().bg_surface_hover
         } else {
-            theme::BG_INSET
+            theme::palette().bg_inset
         };
         p.rect_filled(rect, CornerRadius::same(8), fill);
         p.rect_stroke(
@@ -1274,25 +1280,32 @@ fn video_cover(ui: &mut Ui, format: &str) -> bool {
             Stroke::new(
                 1.0,
                 if hovered {
-                    theme::ACCENT_BORDER
+                    theme::palette().accent_border
                 } else {
-                    theme::BORDER_SOFT
+                    theme::palette().border_soft
                 },
             ),
             egui::StrokeKind::Inside,
         );
         let circle = Pos2::new(rect.center().x, rect.center().y - 10.0);
-        p.circle_filled(circle, 24.0, blend_color(theme::BG_SURFACE, theme::ACCENT, 0.26));
+        p.circle_filled(
+            circle,
+            24.0,
+            blend_color(theme::palette().bg_surface, theme::palette().accent, 0.26),
+        );
         p.circle_stroke(
             circle,
             24.0,
-            Stroke::new(1.0, blend_color(theme::BORDER_SOFT, theme::ACCENT, 0.5)),
+            Stroke::new(
+                1.0,
+                blend_color(theme::palette().border_soft, theme::palette().accent, 0.5),
+            ),
         );
         draw_icon(
             p,
             Rect::from_center_size(circle, Vec2::splat(20.0)),
             Icon::Play,
-            theme::ACCENT_HOVER,
+            theme::palette().accent_hover,
             2.0,
         );
         p.text(
@@ -1300,7 +1313,7 @@ fn video_cover(ui: &mut Ui, format: &str) -> bool {
             Align2::CENTER_CENTER,
             format!("点击播放 · {}", format.to_ascii_uppercase()),
             FontId::proportional(11.6),
-            theme::TEXT_DIM,
+            theme::palette().text_dim,
         );
     }
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
@@ -1310,11 +1323,11 @@ fn progress_bar(ui: &mut Ui, fraction: f32) {
     let w = ui.available_width().max(80.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 6.0), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(3), theme::BG_INSET);
+    p.rect_filled(rect, CornerRadius::same(3), theme::palette().bg_inset);
     let f = fraction.clamp(0.0, 1.0);
     if f > 0.0 {
         let fill = Rect::from_min_size(rect.min, Vec2::new((w * f).max(6.0), rect.height()));
-        p.rect_filled(fill, CornerRadius::same(3), theme::ACCENT);
+        p.rect_filled(fill, CornerRadius::same(3), theme::palette().accent);
     }
 }
 
@@ -1325,7 +1338,7 @@ fn preview_header(ui: &mut Ui, icon: Icon, tone: Color32, title: &str, subtitle:
         ui.painter().rect_filled(
             rect,
             CornerRadius::same(8),
-            blend_color(theme::BG_SURFACE, tone, 0.16),
+            blend_color(theme::palette().bg_surface, tone, 0.16),
         );
         draw_icon(
             ui.painter(),
@@ -1344,14 +1357,18 @@ fn preview_header(ui: &mut Ui, icon: Icon, tone: Color32, title: &str, subtitle:
                     RichText::new(title)
                         .size(13.0)
                         .strong()
-                        .color(theme::TEXT),
+                        .color(theme::palette().text),
                 )
                 .truncate(),
             );
             let _ = title_resp.on_hover_text(title);
             let sub_resp = ui.add(
-                Label::new(RichText::new(subtitle).size(11.0).color(theme::TEXT_DIM))
-                    .truncate(),
+                Label::new(
+                    RichText::new(subtitle)
+                        .size(11.0)
+                        .color(theme::palette().text_dim),
+                )
+                .truncate(),
             );
             let _ = sub_resp.on_hover_text(subtitle);
         });
@@ -1466,10 +1483,8 @@ fn apply_preview_action(
                         ctx.request_repaint();
                     }
                     Err(e) => match open_path_in_system(&entry.file_path) {
-                        Ok(()) => state.notify(
-                            format!("内置播放不可用（{e}），已用系统播放器打开"),
-                            false,
-                        ),
+                        Ok(()) => state
+                            .notify(format!("内置播放不可用（{e}），已用系统播放器打开"), false),
                         Err(e2) => state.notify(format!("播放失败：{e}；{e2}"), true),
                     },
                 }
@@ -1497,7 +1512,10 @@ fn apply_preview_action(
                 Err(e) => state.notify(e, true),
             }
         }
-        PreviewAction::Edit | PreviewAction::Pin | PreviewAction::Ocr | PreviewAction::Copy
+        PreviewAction::Edit
+        | PreviewAction::Pin
+        | PreviewAction::Ocr
+        | PreviewAction::Copy
         | PreviewAction::SaveAs => {
             let FileItem::Image(entry) = item else {
                 return;
@@ -1624,12 +1642,16 @@ fn apply_preview_action(
 // ───────────────────────── 小工具 ─────────────────────────
 
 fn notice_bar(ui: &mut Ui, text: &str, error: bool) {
-    let tone = if error { theme::WARNING } else { theme::SUCCESS };
+    let tone = if error {
+        theme::palette().warning
+    } else {
+        theme::palette().success
+    };
     Frame::NONE
-        .fill(blend_color(theme::BG_SURFACE, tone, 0.07))
+        .fill(blend_color(theme::palette().bg_surface, tone, 0.07))
         .stroke(Stroke::new(
             1.0,
-            blend_color(theme::BORDER_SOFT, tone, 0.30),
+            blend_color(theme::palette().border_soft, tone, 0.30),
         ))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(10, 8))
@@ -1647,7 +1669,9 @@ fn notice_bar(ui: &mut Ui, text: &str, error: bool) {
                     1.7,
                 );
                 ui.add_space(6.0);
-                ui.add(Label::new(RichText::new(text).size(11.5).color(theme::TEXT)).wrap());
+                ui.add(
+                    Label::new(RichText::new(text).size(11.5).color(theme::palette().text)).wrap(),
+                );
             });
         });
 }

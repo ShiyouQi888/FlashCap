@@ -16,8 +16,7 @@ use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
 #[cfg(windows)]
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
-    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
-    RegSetValueExW,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 #[cfg(windows)]
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -134,8 +133,10 @@ fn write_run_value(value: &str) -> Result<(), String> {
         }
         let name = wide(RUN_VALUE);
         let data: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
-        let bytes =
-            std::slice::from_raw_parts(data.as_ptr() as *const u8, data.len() * std::mem::size_of::<u16>());
+        let bytes = std::slice::from_raw_parts(
+            data.as_ptr() as *const u8,
+            data.len() * std::mem::size_of::<u16>(),
+        );
         let res = RegSetValueExW(hkey, PCWSTR(name.as_ptr()), None, REG_SZ, Some(bytes));
         let _ = RegCloseKey(hkey);
         if res != ERROR_SUCCESS {
@@ -313,8 +314,7 @@ pub fn relaunch_elevated() -> Result<(), String> {
         let target = HSTRING::from(exe.to_string_lossy().as_ref());
         let verb = HSTRING::from("runas");
         let params = HSTRING::from("--open-settings");
-        let result =
-            unsafe { ShellExecuteW(None, &verb, &target, &params, None, SW_SHOWNORMAL) };
+        let result = unsafe { ShellExecuteW(None, &verb, &target, &params, None, SW_SHOWNORMAL) };
         if result.0 as isize > 32 {
             Ok(())
         } else {

@@ -243,50 +243,56 @@ pub fn render_scroll_capture_ui(
 
             let mut finish_now = false;
             ctx.show_viewport_immediate(vp_id, builder, |vp_ui, _class| {
-                let frame = theme::overlay_frame(244, theme::ACCENT_BORDER)
+                let frame = theme::overlay_frame(244, theme::palette().accent_border)
                     .corner_radius(CornerRadius::same(10))
                     .inner_margin(Margin::symmetric(10, 6));
 
-                egui::CentralPanel::default().frame(frame).show(vp_ui, |ui| {
-                    ui.horizontal_centered(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-                        draw_icon(
-                            ui.painter(),
-                            Rect::from_center_size(r.center(), Vec2::splat(18.0)),
-                            if *paused { Icon::Pause } else { Icon::Scroll },
-                            if *paused { theme::WARNING } else { theme::ACCENT_HOVER },
-                            1.8,
-                        );
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{} ({}帧/{}px)",
-                                status_note,
-                                stitcher.frame_count(),
-                                stitcher.total_height
-                            ))
-                            .size(12.0)
-                            .color(theme::TEXT),
-                        );
+                egui::CentralPanel::default()
+                    .frame(frame)
+                    .show(vp_ui, |ui| {
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                            draw_icon(
+                                ui.painter(),
+                                Rect::from_center_size(r.center(), Vec2::splat(18.0)),
+                                if *paused { Icon::Pause } else { Icon::Scroll },
+                                if *paused {
+                                    theme::palette().warning
+                                } else {
+                                    theme::palette().accent_hover
+                                },
+                                1.8,
+                            );
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} ({}帧/{}px)",
+                                    status_note,
+                                    stitcher.frame_count(),
+                                    stitcher.total_height
+                                ))
+                                .size(12.0)
+                                .color(theme::palette().text),
+                            );
 
-                        if icon_text_button(
-                            ui,
-                            if *paused { Icon::Play } else { Icon::Pause },
-                            if *paused { "继续" } else { "暂停" },
-                            false,
-                        )
-                        .clicked()
-                        {
-                            *paused = !*paused;
-                        }
-                        if icon_text_button(ui, Icon::Check, "完成", true).clicked() {
-                            finish_now = true;
-                        }
-                        if icon_button(ui, Icon::Close, "取消滚动截图", false).clicked() {
-                            action = Some(ScrollAction::Cancel);
-                        }
+                            if icon_text_button(
+                                ui,
+                                if *paused { Icon::Play } else { Icon::Pause },
+                                if *paused { "继续" } else { "暂停" },
+                                false,
+                            )
+                            .clicked()
+                            {
+                                *paused = !*paused;
+                            }
+                            if icon_text_button(ui, Icon::Check, "完成", true).clicked() {
+                                finish_now = true;
+                            }
+                            if icon_button(ui, Icon::Close, "取消滚动截图", false).clicked() {
+                                action = Some(ScrollAction::Cancel);
+                            }
+                        });
                     });
-                });
             });
 
             if finish_now {
@@ -323,14 +329,14 @@ pub fn render_scroll_capture_ui(
                             ui.painter(),
                             Rect::from_center_size(r.center(), Vec2::splat(20.0)),
                             Icon::Scroll,
-                            theme::ACCENT_HOVER,
+                            theme::palette().accent_hover,
                             2.0,
                         );
                         ui.label(
                             egui::RichText::new("长截图拼接结果")
                                 .size(18.0)
                                 .strong()
-                                .color(theme::TEXT),
+                                .color(theme::palette().text),
                         );
                         ui.separator();
                         ui.label(format!(
@@ -346,7 +352,11 @@ pub fn render_scroll_capture_ui(
                             );
                         }
                     });
-                    ui.label(egui::RichText::new(status_note.as_str()).size(12.0).color(Color32::GRAY));
+                    ui.label(
+                        egui::RichText::new(status_note.as_str())
+                            .size(12.0)
+                            .color(Color32::GRAY),
+                    );
 
                     // 接缝微调控制条
                     if !stitcher.seams().is_empty() {
@@ -359,15 +369,28 @@ pub fn render_scroll_capture_ui(
                                     "接缝 #{} (y={}px{})",
                                     *selected_seam + 1,
                                     seams[*selected_seam].y_pos,
-                                    if seams[*selected_seam].low_confidence { "（低置信）" } else { "" }
+                                    if seams[*selected_seam].low_confidence {
+                                        "（低置信）"
+                                    } else {
+                                        ""
+                                    }
                                 ))
                                 .show_ui(ui, |ui| {
                                     for (idx, s) in seams.iter().enumerate() {
-                                        let tag = if s.low_confidence { "（低置信）" } else { "" };
+                                        let tag = if s.low_confidence {
+                                            "（低置信）"
+                                        } else {
+                                            ""
+                                        };
                                         if ui
                                             .selectable_label(
                                                 *selected_seam == idx,
-                                                format!("接缝 #{} (y={}px, mae={:.1}){tag}", idx + 1, s.y_pos, s.mae),
+                                                format!(
+                                                    "接缝 #{} (y={}px, mae={:.1}){tag}",
+                                                    idx + 1,
+                                                    s.y_pos,
+                                                    s.mae
+                                                ),
                                             )
                                             .clicked()
                                         {
@@ -393,35 +416,30 @@ pub fn render_scroll_capture_ui(
                     ui.separator();
 
                     let avail_h = (ui.available_height() - 48.0).max(200.0);
-                    ScrollArea::both()
-                        .max_height(avail_h)
-                        .show(ui, |ui| {
-                            let tex = preview_tex.get_or_insert_with(|| {
-                                let size = [
-                                    preview_img.width() as usize,
-                                    preview_img.height() as usize,
-                                ];
-                                let ci = ColorImage::from_rgba_unmultiplied(
-                                    size,
-                                    preview_img.as_raw(),
-                                );
-                                vp_ctx.load_texture("scroll_stitch_tex", ci, TextureOptions::LINEAR)
-                            });
-                            let max_w = ui.available_width().max(260.0);
-                            let scale = (max_w / preview_img.width().max(1) as f32).min(1.0);
-                            let sz = Vec2::new(
-                                preview_img.width() as f32 * scale,
-                                preview_img.height() as f32 * scale,
-                            );
-                            ui.image((tex.id(), sz));
+                    ScrollArea::both().max_height(avail_h).show(ui, |ui| {
+                        let tex = preview_tex.get_or_insert_with(|| {
+                            let size =
+                                [preview_img.width() as usize, preview_img.height() as usize];
+                            let ci = ColorImage::from_rgba_unmultiplied(size, preview_img.as_raw());
+                            vp_ctx.load_texture("scroll_stitch_tex", ci, TextureOptions::LINEAR)
                         });
+                        let max_w = ui.available_width().max(260.0);
+                        let scale = (max_w / preview_img.width().max(1) as f32).min(1.0);
+                        let sz = Vec2::new(
+                            preview_img.width() as f32 * scale,
+                            preview_img.height() as f32 * scale,
+                        );
+                        ui.image((tex.id(), sz));
+                    });
 
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if icon_text_button(ui, Icon::Edit, "进入标注 / 导出", true).clicked() {
+                        if icon_text_button(ui, Icon::Edit, "进入标注 / 导出", true).clicked()
+                        {
                             action = Some(ScrollAction::FinishToEditor(preview_img.clone()));
                         }
-                        if icon_text_button(ui, Icon::Copy, "直接复制到剪贴板", false).clicked() {
+                        if icon_text_button(ui, Icon::Copy, "直接复制到剪贴板", false).clicked()
+                        {
                             action = Some(ScrollAction::FinishCopy(preview_img.clone()));
                         }
                         if ui.button("取消").clicked() {

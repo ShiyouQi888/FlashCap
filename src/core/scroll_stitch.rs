@@ -58,6 +58,7 @@ impl ScrollStitcher {
         self.seams.iter().any(|s| s.low_confidence)
     }
 
+    #[cfg(test)]
     pub fn push_frame(&mut self, frame: RgbaImage) -> StitchPushResult {
         self.push_frame_with_hint(frame, None, None)
     }
@@ -100,10 +101,17 @@ impl ScrollStitcher {
 
         // 预期滚动量：优先用外部传入，其次用 格数×校准值
         let hint = expected_shift.or_else(|| {
-            notches.zip(self.px_per_notch).map(|(n, ppn)| (n as f32 * ppn).round().max(1.0) as u32)
+            notches
+                .zip(self.px_per_notch)
+                .map(|(n, ppn)| (n as f32 * ppn).round().max(1.0) as u32)
         });
         let match_res = find_best_vertical_overlap(
-            prev, &frame, sticky_top, sticky_bottom, self.last_shift, hint,
+            prev,
+            &frame,
+            sticky_top,
+            sticky_bottom,
+            self.last_shift,
+            hint,
         );
         if !match_res.reliable {
             return StitchPushResult::UnreliableMatch;
@@ -165,7 +173,11 @@ impl ScrollStitcher {
     }
 
     /// 手动微调所有接缝的垂直偏移（供用户在低置信度时手动校准）
-    pub fn rebuild_with_seam_offset(&self, seam_index: usize, delta_rows: i32) -> Option<RgbaImage> {
+    pub fn rebuild_with_seam_offset(
+        &self,
+        seam_index: usize,
+        delta_rows: i32,
+    ) -> Option<RgbaImage> {
         if self.frames.is_empty() {
             return None;
         }
@@ -260,7 +272,11 @@ fn row_informativeness(img: &RgbaImage, y: u32, ignore_right_px: u32) -> f32 {
         prev = px;
         x += step;
     }
-    if cnt == 0 { 0.0 } else { (sum / cnt as f64) as f32 }
+    if cnt == 0 {
+        0.0
+    } else {
+        (sum / cnt as f64) as f32
+    }
 }
 
 fn find_best_vertical_overlap(
@@ -277,7 +293,12 @@ fn find_best_vertical_overlap(
     let body_h = body_end.saturating_sub(body_start);
     let min_overlap = (body_h / 12).clamp(10, 40);
     if body_h <= min_overlap {
-        return OverlapMatch { overlap_rows: 0, append_rows: body_h, mae: f32::MAX, reliable: false };
+        return OverlapMatch {
+            overlap_rows: 0,
+            append_rows: body_h,
+            mae: f32::MAX,
+            reliable: false,
+        };
     }
     let max_shift = body_h - min_overlap;
     let ignore_right = 24;
@@ -300,41 +321,71 @@ fn find_best_vertical_overlap(
     // 无预期（首帧）：多带投票估计滚动量
     let strip_h = (body_h / 5).clamp(40, 120);
     let eval_band = |tpl_start: u32, shift: u32| -> f32 {
-        let mut sum = 0f32; let mut cnt = 0u32; let mut off = 0u32;
+        let mut sum = 0f32;
+        let mut cnt = 0u32;
+        let mut off = 0u32;
         while off < strip_h {
-            let ny = tpl_start + off; let py = ny + shift;
-            if ny < body_end && py < body_end
-                && row_informativeness(next, ny, ignore_right) >= 1.5 {
-                sum += row_mae(prev, py, next, ny, ignore_right); cnt += 1;
+            let ny = tpl_start + off;
+            let py = ny + shift;
+            if ny < body_end && py < body_end && row_informativeness(next, ny, ignore_right) >= 1.5
+            {
+                sum += row_mae(prev, py, next, ny, ignore_right);
+                cnt += 1;
             }
             off += 2;
         }
         let min_info = (strip_h / 6).max(4);
-        if cnt >= min_info { sum / cnt as f32 } else { f32::MAX }
+        if cnt >= min_info {
+            sum / cnt as f32
+        } else {
+            f32::MAX
+        }
     };
     let mut votes: Vec<u32> = Vec::new();
     let band_count = 5u32;
     for k in 0..band_count {
         let tpl_start = body_start + (body_h.saturating_sub(strip_h) * k / (band_count - 1));
-        let mut best = 0u32; let mut best_mae = f32::MAX; let mut shift = 1u32;
+        let mut best = 0u32;
+        let mut best_mae = f32::MAX;
+        let mut shift = 1u32;
         while shift <= max_shift {
             let m = eval_band(tpl_start, shift);
-            if m < best_mae { best_mae = m; best = shift; }
+            if m < best_mae {
+                best_mae = m;
+                best = shift;
+            }
             shift += 1;
         }
-        if best > 0 && best_mae <= 35.0 { votes.push(best); }
+        if best > 0 && best_mae <= 35.0 {
+            votes.push(best);
+        }
     }
     if votes.is_empty() {
         if let Some(ls) = last_shift {
             let shift = ls.clamp(1, max_shift);
-            return OverlapMatch { overlap_rows: body_h - shift, append_rows: shift, mae: 0.0, reliable: true };
+            return OverlapMatch {
+                overlap_rows: body_h - shift,
+                append_rows: shift,
+                mae: 0.0,
+                reliable: true,
+            };
         }
-        return OverlapMatch { overlap_rows: 0, append_rows: body_h, mae: f32::MAX, reliable: false };
+        return OverlapMatch {
+            overlap_rows: 0,
+            append_rows: body_h,
+            mae: f32::MAX,
+            reliable: false,
+        };
     }
     votes.sort_unstable();
     let shift = votes[votes.len() / 2];
     let overlap = body_h - shift;
-    OverlapMatch { overlap_rows: overlap, append_rows: shift, mae: 0.0, reliable: overlap >= min_overlap }
+    OverlapMatch {
+        overlap_rows: overlap,
+        append_rows: shift,
+        mae: 0.0,
+        reliable: overlap >= min_overlap,
+    }
 }
 
 fn row_mae(a: &RgbaImage, ay: u32, b: &RgbaImage, by: u32, ignore_right_px: u32) -> f32 {

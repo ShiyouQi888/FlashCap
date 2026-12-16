@@ -132,16 +132,16 @@ fn card_icon_button(
     let pressed = enabled && resp.is_pointer_button_down_on();
     let painter = ui.painter();
     if pressed {
-        painter.rect_filled(rect, CornerRadius::same(6), theme::BG_PRESSED);
+        painter.rect_filled(rect, CornerRadius::same(6), theme::palette().bg_pressed);
     } else if hovered {
-        painter.rect_filled(rect, CornerRadius::same(6), theme::BG_HOVER);
+        painter.rect_filled(rect, CornerRadius::same(6), theme::palette().bg_hover);
     }
     let color = if !enabled {
-        theme::TEXT_FAINT
+        theme::palette().text_faint
     } else if hovered {
-        theme::TEXT
+        theme::palette().text
     } else {
-        theme::TEXT_DIM
+        theme::palette().text_dim
     };
     let icon_size = (rect.width().min(rect.height()) * 0.56).clamp(10.0, 16.0);
     draw_icon(
@@ -174,7 +174,7 @@ fn thumb_nav_button(ui: &Ui, rect: Rect, id: Id, icon: Icon, tooltip: &str) -> e
     let color = if resp.hovered() {
         Color32::WHITE
     } else {
-        theme::TEXT
+        theme::palette().text
     };
     draw_icon(
         painter,
@@ -308,185 +308,199 @@ pub fn render_pin_windows(
             });
 
             let frame = Frame::NONE.fill(Color32::TRANSPARENT);
-            egui::CentralPanel::default().frame(frame).show(vp_ui, |ui| {
-                let rect = ui.max_rect();
-                let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+            egui::CentralPanel::default()
+                .frame(frame)
+                .show(vp_ui, |ui| {
+                    let rect = ui.max_rect();
+                    let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
 
-                let tint = Color32::from_white_alpha((pin.opacity.clamp(0.15, 1.0) * 255.0) as u8);
-                ui.painter().image(
-                    tex.id(),
-                    rect,
-                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                    tint,
-                );
-
-                let border_color = if pin.locked {
-                    Color32::from_rgba_unmultiplied(168, 85, 247, 200)
-                } else if pin.group_id.is_some() {
-                    Color32::from_rgba_unmultiplied(34, 197, 94, 210)
-                } else if resp.hovered() {
-                    Color32::from_rgba_unmultiplied(59, 130, 246, 230)
-                } else {
-                    Color32::from_rgba_unmultiplied(120, 130, 150, 140)
-                };
-                ui.painter().rect_stroke(
-                    rect.shrink(0.5),
-                    CornerRadius::ZERO,
-                    Stroke::new(1.5, border_color),
-                    egui::StrokeKind::Inside,
-                );
-
-                if !pin.locked && resp.drag_started_by(egui::PointerButton::Primary) {
-                    vp_ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                }
-
-                if resp.double_clicked() {
-                    pending_action = Some(PinAction::Close(pin.id));
-                }
-
-                let scroll_y = vp_ctx.input(|i| i.smooth_scroll_delta.y);
-                if scroll_y.abs() > 0.1 && resp.hovered() {
-                    let factor = if scroll_y > 0.0 { 1.08 } else { 0.92 };
-                    pin.zoom = (pin.zoom * factor).clamp(0.2, 5.0);
-                    pin.last_zoom_hud = Some(Instant::now());
-                }
-
-                if let Some(ts) = pin.last_zoom_hud
-                    && ts.elapsed().as_secs_f32() < 1.2
-                {
-                    let label = format!("{:.0}%", pin.zoom * 100.0);
-                    let hud_rect = egui::Rect::from_min_size(
-                        rect.left_top() + egui::vec2(8.0, 8.0),
-                        egui::vec2(54.0, 22.0),
+                    let tint =
+                        Color32::from_white_alpha((pin.opacity.clamp(0.15, 1.0) * 255.0) as u8);
+                    ui.painter().image(
+                        tex.id(),
+                        rect,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        tint,
                     );
-                    ui.painter().rect_filled(
-                        hud_rect,
-                        CornerRadius::same(6),
-                        Color32::from_black_alpha(180),
-                    );
-                    ui.painter().text(
-                        hud_rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        label,
-                        egui::FontId::proportional(12.0),
-                        Color32::WHITE,
-                    );
-                }
 
-                resp.context_menu(|ui| {
-                    ui.set_min_width(185.0);
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{} ({}×{})",
-                            pin.title,
-                            pin.image.width(),
-                            pin.image.height()
-                        ))
-                        .size(12.0)
-                        .color(Color32::GRAY),
+                    let border_color = if pin.locked {
+                        Color32::from_rgba_unmultiplied(168, 85, 247, 200)
+                    } else if pin.group_id.is_some() {
+                        Color32::from_rgba_unmultiplied(34, 197, 94, 210)
+                    } else if resp.hovered() {
+                        Color32::from_rgba_unmultiplied(59, 130, 246, 230)
+                    } else {
+                        Color32::from_rgba_unmultiplied(120, 130, 150, 140)
+                    };
+                    ui.painter().rect_stroke(
+                        rect.shrink(0.5),
+                        CornerRadius::ZERO,
+                        Stroke::new(1.5, border_color),
+                        egui::StrokeKind::Inside,
                     );
-                    ui.separator();
 
-                    if ui.button("识别文字 (OCR)").clicked() {
-                        pending_action = Some(PinAction::RunOcr(pin.image.clone()));
-                        ui.close();
-                    }
-                    if ui.button("收纳为叠放卡片 (Ctrl+G)").clicked() {
-                        pending_action = Some(PinAction::CollapseIntoGroup(pin.id));
-                        ui.close();
-                    }
-                    if pin.group_id.is_some() && ui.button("移出当前分组").clicked() {
-                        pending_action = Some(PinAction::Ungroup(pin.id));
-                        ui.close();
+                    if !pin.locked && resp.drag_started_by(egui::PointerButton::Primary) {
+                        vp_ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                     }
 
-                    ui.separator();
+                    if resp.double_clicked() {
+                        pending_action = Some(PinAction::Close(pin.id));
+                    }
 
-                    if ui.button("复制图像到剪贴板").clicked() {
-                        match write_image_to_clipboard(&pin.image) {
-                            Ok(()) => pending_action = Some(PinAction::Toast("贴图已复制到剪贴板".into())),
-                            Err(e) => pending_action = Some(PinAction::Toast(e)),
+                    let scroll_y = vp_ctx.input(|i| i.smooth_scroll_delta.y);
+                    if scroll_y.abs() > 0.1 && resp.hovered() {
+                        let factor = if scroll_y > 0.0 { 1.08 } else { 0.92 };
+                        pin.zoom = (pin.zoom * factor).clamp(0.2, 5.0);
+                        pin.last_zoom_hud = Some(Instant::now());
+                    }
+
+                    if let Some(ts) = pin.last_zoom_hud
+                        && ts.elapsed().as_secs_f32() < 1.2
+                    {
+                        let label = format!("{:.0}%", pin.zoom * 100.0);
+                        let hud_rect = egui::Rect::from_min_size(
+                            rect.left_top() + egui::vec2(8.0, 8.0),
+                            egui::vec2(54.0, 22.0),
+                        );
+                        ui.painter().rect_filled(
+                            hud_rect,
+                            CornerRadius::same(6),
+                            Color32::from_black_alpha(180),
+                        );
+                        ui.painter().text(
+                            hud_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            label,
+                            egui::FontId::proportional(12.0),
+                            Color32::WHITE,
+                        );
+                    }
+
+                    resp.context_menu(|ui| {
+                        ui.set_min_width(185.0);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} ({}×{})",
+                                pin.title,
+                                pin.image.width(),
+                                pin.image.height()
+                            ))
+                            .size(12.0)
+                            .color(Color32::GRAY),
+                        );
+                        ui.separator();
+
+                        if ui.button("识别文字 (OCR)").clicked() {
+                            pending_action = Some(PinAction::RunOcr(pin.image.clone()));
+                            ui.close();
                         }
-                        ui.close();
-                    }
+                        if ui.button("收纳为叠放卡片 (Ctrl+G)").clicked() {
+                            pending_action = Some(PinAction::CollapseIntoGroup(pin.id));
+                            ui.close();
+                        }
+                        if pin.group_id.is_some() && ui.button("移出当前分组").clicked() {
+                            pending_action = Some(PinAction::Ungroup(pin.id));
+                            ui.close();
+                        }
 
-                    if ui.button("另存为图片...").clicked() {
-                        let default_path = config.generate_save_path(None);
-                        let mut dialog = rfd::FileDialog::new()
-                            .add_filter("PNG 图片", &["png"])
-                            .add_filter("JPG 图片", &["jpg", "jpeg"])
-                            .add_filter("WebP 图片", &["webp"]);
-                        if let Some(parent) = default_path.parent() {
-                            dialog = dialog.set_directory(parent);
-                        }
-                        if let Some(name) = default_path.file_name().and_then(|n| n.to_str()) {
-                            dialog = dialog.set_file_name(name);
-                        }
-                        if let Some(path) = dialog.save_file() {
-                            let ext = path
-                                .extension()
-                                .and_then(|e| e.to_str())
-                                .unwrap_or("png")
-                                .to_ascii_lowercase();
-                            let fmt = match ext.as_str() {
-                                "jpg" | "jpeg" => crate::core::config::ImageFormatConfig::Jpg,
-                                "webp" => crate::core::config::ImageFormatConfig::Webp,
-                                _ => crate::core::config::ImageFormatConfig::Png,
-                            };
-                            match save_image_to_file(&pin.image, &path, fmt, config.save.jpg_quality) {
+                        ui.separator();
+
+                        if ui.button("复制图像到剪贴板").clicked() {
+                            match write_image_to_clipboard(&pin.image) {
                                 Ok(()) => {
-                                    pending_action = Some(PinAction::Toast(format!(
-                                        "已保存: {}",
-                                        path.display()
-                                    )));
+                                    pending_action =
+                                        Some(PinAction::Toast("贴图已复制到剪贴板".into()))
                                 }
                                 Err(e) => pending_action = Some(PinAction::Toast(e)),
                             }
+                            ui.close();
                         }
-                        ui.close();
-                    }
 
-                    if ui.button("恢复 1:1 原始尺寸 (Ctrl+0)").clicked() {
-                        pin.zoom = 1.0;
-                        pin.last_zoom_hud = Some(Instant::now());
-                        ui.close();
-                    }
-
-                    ui.menu_button("透明度", |ui| {
-                        for (label, val) in [
-                            ("100% 不透明", 1.0_f32),
-                            ("85%", 0.85),
-                            ("60%", 0.60),
-                            ("35%", 0.35),
-                        ] {
-                            if ui.selectable_label((pin.opacity - val).abs() < 0.05, label).clicked() {
-                                pin.opacity = val;
-                                ui.close();
+                        if ui.button("另存为图片...").clicked() {
+                            let default_path = config.generate_save_path(None);
+                            let mut dialog = rfd::FileDialog::new()
+                                .add_filter("PNG 图片", &["png"])
+                                .add_filter("JPG 图片", &["jpg", "jpeg"])
+                                .add_filter("WebP 图片", &["webp"]);
+                            if let Some(parent) = default_path.parent() {
+                                dialog = dialog.set_directory(parent);
                             }
+                            if let Some(name) = default_path.file_name().and_then(|n| n.to_str()) {
+                                dialog = dialog.set_file_name(name);
+                            }
+                            if let Some(path) = dialog.save_file() {
+                                let ext = path
+                                    .extension()
+                                    .and_then(|e| e.to_str())
+                                    .unwrap_or("png")
+                                    .to_ascii_lowercase();
+                                let fmt = match ext.as_str() {
+                                    "jpg" | "jpeg" => crate::core::config::ImageFormatConfig::Jpg,
+                                    "webp" => crate::core::config::ImageFormatConfig::Webp,
+                                    _ => crate::core::config::ImageFormatConfig::Png,
+                                };
+                                match save_image_to_file(
+                                    &pin.image,
+                                    &path,
+                                    fmt,
+                                    config.save.jpg_quality,
+                                ) {
+                                    Ok(()) => {
+                                        pending_action = Some(PinAction::Toast(format!(
+                                            "已保存: {}",
+                                            path.display()
+                                        )));
+                                    }
+                                    Err(e) => pending_action = Some(PinAction::Toast(e)),
+                                }
+                            }
+                            ui.close();
+                        }
+
+                        if ui.button("恢复 1:1 原始尺寸 (Ctrl+0)").clicked() {
+                            pin.zoom = 1.0;
+                            pin.last_zoom_hud = Some(Instant::now());
+                            ui.close();
+                        }
+
+                        ui.menu_button("透明度", |ui| {
+                            for (label, val) in [
+                                ("100% 不透明", 1.0_f32),
+                                ("85%", 0.85),
+                                ("60%", 0.60),
+                                ("35%", 0.35),
+                            ] {
+                                if ui
+                                    .selectable_label((pin.opacity - val).abs() < 0.05, label)
+                                    .clicked()
+                                {
+                                    pin.opacity = val;
+                                    ui.close();
+                                }
+                            }
+                        });
+
+                        if ui.checkbox(&mut pin.locked, "锁定位置").changed() {
+                            ui.close();
+                        }
+                        if ui
+                            .checkbox(&mut pin.click_through, "鼠标穿透（不拦截点击）")
+                            .changed()
+                        {
+                            ui.close();
+                        }
+
+                        ui.separator();
+                        if ui.button("关闭此贴图 (双击)").clicked() {
+                            pending_action = Some(PinAction::Close(pin.id));
+                            ui.close();
+                        }
+                        if ui.button("关闭全部贴图").clicked() {
+                            pending_action = Some(PinAction::CloseAll);
+                            ui.close();
                         }
                     });
-
-                    if ui.checkbox(&mut pin.locked, "锁定位置").changed() {
-                        ui.close();
-                    }
-                    if ui
-                        .checkbox(&mut pin.click_through, "鼠标穿透（不拦截点击）")
-                        .changed()
-                    {
-                        ui.close();
-                    }
-
-                    ui.separator();
-                    if ui.button("关闭此贴图 (双击)").clicked() {
-                        pending_action = Some(PinAction::Close(pin.id));
-                        ui.close();
-                    }
-                    if ui.button("关闭全部贴图").clicked() {
-                        pending_action = Some(PinAction::CloseAll);
-                        ui.close();
-                    }
                 });
-            });
         });
     }
 
@@ -541,14 +555,19 @@ pub fn render_pin_windows(
 
             // 重命名 / 拖拽等纯交互状态放在 egui 临时数据里，无需给 PinGroup 增字段。
             let state_id = Id::unique(("flashcap_pin_group_card", grp.id));
-            let mut state: GroupCardState =
-                vp_ctx.data_mut(|d| d.get_temp_mut_or_default::<GroupCardState>(state_id).clone());
+            let mut state: GroupCardState = vp_ctx.data_mut(|d| {
+                d.get_temp_mut_or_default::<GroupCardState>(state_id)
+                    .clone()
+            });
             // 本帧 UI 以进入本帧时的编辑态为准，避免“失焦提交”后同一帧内按钮布局跳变。
             let was_renaming = state.renaming;
 
             let active_pin = &mut pins[active_pin_idx];
             let tex = active_pin.texture.get_or_insert_with(|| {
-                let size = [active_pin.image.width() as usize, active_pin.image.height() as usize];
+                let size = [
+                    active_pin.image.width() as usize,
+                    active_pin.image.height() as usize,
+                ];
                 let ci = ColorImage::from_rgba_unmultiplied(size, active_pin.image.as_raw());
                 vp_ctx.load_texture(
                     format!("pin_tex_{}", active_pin.id),
@@ -561,411 +580,419 @@ pub fn render_pin_windows(
             let img_h = active_pin.image.height() as f32;
 
             let frame = Frame::NONE
-                .fill(theme::BG_PANEL)
-                .stroke(Stroke::new(1.0, theme::ACCENT_BORDER))
+                .fill(theme::palette().bg_panel)
+                .stroke(Stroke::new(1.0, theme::palette().accent_border))
                 .corner_radius(CornerRadius::same(12))
                 .inner_margin(Margin::same(10));
 
-            let panel_resp = egui::CentralPanel::default().frame(frame).show(vp_ui, |ui| {
-                let p = ui.painter().clone();
-                let area = ui.max_rect();
+            let panel_resp = egui::CentralPanel::default()
+                .frame(frame)
+                .show(vp_ui, |ui| {
+                    let p = ui.painter().clone();
+                    let area = ui.max_rect();
 
-                // 纵向分区：标题栏 / 缩略图 / 底部操作栏
-                let header = Rect::from_min_max(
-                    area.left_top(),
-                    egui::pos2(area.right(), area.top() + GROUP_HEADER_H),
-                );
-                let footer = Rect::from_min_max(
-                    egui::pos2(area.left(), area.bottom() - GROUP_FOOTER_H),
-                    area.right_bottom(),
-                );
-                let thumb = Rect::from_min_max(
-                    egui::pos2(area.left(), header.bottom() + GROUP_SECTION_GAP),
-                    egui::pos2(area.right(), footer.top() - GROUP_SECTION_GAP),
-                );
-
-                // 右上角：编辑 / 关闭；编辑态下变成 保存 / 取消
-                let close_rect = Rect::from_center_size(
-                    egui::pos2(area.right() - 12.0, header.center().y),
-                    Vec2::splat(24.0),
-                );
-                let edit_rect = Rect::from_center_size(
-                    egui::pos2(close_rect.left() - 14.0, header.center().y),
-                    Vec2::splat(24.0),
-                );
-
-                // 数量徽标（仅非编辑态展示）
-                let badge_font = FontId::proportional(10.5);
-                let badge_text = format!("{count} 张");
-                let badge_w = p
-                    .layout_no_wrap(badge_text.clone(), badge_font.clone(), theme::ACCENT_HOVER)
-                    .size()
-                    .x
-                    + 14.0;
-                let badge_rect = Rect::from_center_size(
-                    egui::pos2(edit_rect.left() - 6.0 - badge_w * 0.5, header.center().y),
-                    Vec2::new(badge_w, 18.0),
-                );
-
-                // 左侧标题区即拖拽区；编辑时只留握把可拖，避免与文本选择冲突。
-                let grip_rect =
-                    Rect::from_min_size(area.left_top(), Vec2::new(18.0, GROUP_HEADER_H));
-                let drag_rect = if was_renaming {
-                    grip_rect
-                } else {
-                    Rect::from_min_max(
+                    // 纵向分区：标题栏 / 缩略图 / 底部操作栏
+                    let header = Rect::from_min_max(
                         area.left_top(),
-                        egui::pos2(edit_rect.left() - 4.0, header.bottom()),
-                    )
-                };
-                let drag_resp = ui.interact(
-                    drag_rect,
-                    ui.scope_id().with(("pin_group_drag", grp.id)),
-                    Sense::drag(),
-                );
-                let drag_hovered = drag_resp.hovered();
-                if drag_resp.drag_started() {
-                    // Windows 的 StartDrag 会进入系统移动循环（期间不跑 UI 帧），
-                    // 下一帧再记录最终位置，避免每帧 outer_rect → with_position 反馈。
-                    state.drag_pending = true;
-                    vp_ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                    vp_ctx.request_repaint();
-                }
-                let _ = drag_resp
-                    .on_hover_cursor(egui::CursorIcon::Grab)
-                    .on_hover_text("按住拖拽移动叠放卡片");
-                draw_icon(
-                    &p,
-                    Rect::from_center_size(grip_rect.center(), Vec2::splat(14.0)),
-                    Icon::Grip,
-                    if drag_hovered && !was_renaming {
-                        theme::TEXT_DIM
-                    } else {
-                        theme::TEXT_FAINT
-                    },
-                    1.6,
-                );
+                        egui::pos2(area.right(), area.top() + GROUP_HEADER_H),
+                    );
+                    let footer = Rect::from_min_max(
+                        egui::pos2(area.left(), area.bottom() - GROUP_FOOTER_H),
+                        area.right_bottom(),
+                    );
+                    let thumb = Rect::from_min_max(
+                        egui::pos2(area.left(), header.bottom() + GROUP_SECTION_GAP),
+                        egui::pos2(area.right(), footer.top() - GROUP_SECTION_GAP),
+                    );
 
-                let title_left = area.left() + 24.0;
-                let title_right = if was_renaming {
-                    edit_rect.left() - 6.0
-                } else {
-                    badge_rect.left() - 8.0
-                };
-                let title_rect = Rect::from_min_max(
-                    egui::pos2(title_left, header.top() + 2.0),
-                    egui::pos2(title_right.max(title_left + 32.0), header.bottom() - 2.0),
-                );
+                    // 右上角：编辑 / 关闭；编辑态下变成 保存 / 取消
+                    let close_rect = Rect::from_center_size(
+                        egui::pos2(area.right() - 12.0, header.center().y),
+                        Vec2::splat(24.0),
+                    );
+                    let edit_rect = Rect::from_center_size(
+                        egui::pos2(close_rect.left() - 14.0, header.center().y),
+                        Vec2::splat(24.0),
+                    );
 
-                // 标题：默认是清晰的文字标题；只有点击「编辑」或右键「重命名」后才出现输入框。
-                let mut rename_handled = false;
-                if was_renaming {
-                    let edit = ui.put(
-                        Rect::from_center_size(
-                            title_rect.center(),
-                            Vec2::new(title_rect.width(), 26.0),
-                        ),
-                        egui::TextEdit::singleline(&mut state.draft)
-                            .desired_width(title_rect.width())
-                            .font(FontId::proportional(13.0))
-                            .margin(Margin::symmetric(8, 4))
-                            .char_limit(24)
-                            .hint_text("分组名称"),
-                    );
-                    if state.focus_requested {
-                        edit.request_focus();
-                        state.focus_requested = false;
-                    }
-                    let esc = vp_ctx.input(|i| i.key_pressed(Key::Escape));
-                    if esc {
-                        // Esc：放弃修改，恢复原名。
-                        grp.name = state.original.clone();
-                        state.cancel_rename();
-                        rename_handled = true;
-                    } else if edit.lost_focus() {
-                        // Enter / 点击别处：提交（空名称保留原名）。
-                        if let Some(next) = state.commit_rename() {
-                            grp.name = next;
-                        }
-                        rename_handled = true;
-                    }
-                } else {
-                    p.text(
-                        egui::pos2(title_left, header.top() + 4.0),
-                        Align2::LEFT_TOP,
-                        "叠放卡片",
-                        FontId::proportional(10.0),
-                        theme::TEXT_MUTED,
-                    );
-                    let name_font = FontId::proportional(13.5);
-                    let display_name =
-                        truncate_to_width(&p, &grp.name, name_font.clone(), title_rect.width());
-                    p.text(
-                        egui::pos2(title_left, header.top() + 17.0),
-                        Align2::LEFT_TOP,
-                        display_name,
-                        name_font,
-                        theme::TEXT,
-                    );
-                    p.rect_filled(
-                        badge_rect,
-                        CornerRadius::same(9),
-                        Color32::from_rgba_unmultiplied(59, 130, 246, 38),
-                    );
-                    p.rect_stroke(
-                        badge_rect,
-                        CornerRadius::same(9),
-                        Stroke::new(1.0, theme::ACCENT_BORDER),
-                        egui::StrokeKind::Inside,
-                    );
-                    p.text(
-                        badge_rect.center(),
-                        Align2::CENTER_CENTER,
-                        badge_text,
-                        badge_font,
-                        theme::ACCENT_HOVER,
-                    );
-                }
-
-                // 右上角按钮
-                if was_renaming {
-                    let save = card_icon_button(
-                        ui,
-                        edit_rect,
-                        ui.scope_id().with(("pin_group_save", grp.id)),
-                        Icon::Check,
-                        "保存名称 (Enter)",
-                        true,
-                    );
-                    if save.clicked() && !rename_handled {
-                        if let Some(next) = state.commit_rename() {
-                            grp.name = next;
-                        }
-                    }
-                    let cancel = card_icon_button(
-                        ui,
-                        close_rect,
-                        ui.scope_id().with(("pin_group_cancel", grp.id)),
-                        Icon::Close,
-                        "取消重命名 (Esc)",
-                        true,
-                    );
-                    // 点击取消时 TextEdit 已先因失焦提交；这里以「恢复原名」覆盖。
-                    if cancel.clicked() {
-                        grp.name = state.original.clone();
-                        state.cancel_rename();
-                    }
-                } else {
-                    let edit_btn = card_icon_button(
-                        ui,
-                        edit_rect,
-                        ui.scope_id().with(("pin_group_edit", grp.id)),
-                        Icon::Edit,
-                        "重命名分组",
-                        true,
-                    );
-                    if edit_btn.clicked() {
-                        state.begin_rename(&grp.name);
-                    }
-                    let close_btn = card_icon_button(
-                        ui,
-                        close_rect,
-                        ui.scope_id().with(("pin_group_close", grp.id)),
-                        Icon::Close,
-                        "关闭整组贴图",
-                        true,
-                    );
-                    if close_btn.clicked() {
-                        pending_action = Some(PinAction::CloseGroup(grp.id));
-                    }
-                }
-
-                // 中部缩略图：单击展开；多图时左右两侧悬浮箭头切换。
-                let thumb_resp =
-                    ui.interact(thumb, ui.scope_id().with(("pin_group_thumb", grp.id)), Sense::click());
-                p.rect_filled(thumb, CornerRadius::same(8), theme::BG_INSET);
-                let pad = 6.0_f32;
-                let avail_w = (thumb.width() - pad * 2.0).max(1.0);
-                let avail_h = (thumb.height() - pad * 2.0).max(1.0);
-                let scale = (avail_w / img_w.max(1.0)).min(avail_h / img_h.max(1.0));
-                let draw_size = Vec2::new(
-                    (img_w * scale).clamp(1.0, avail_w),
-                    (img_h * scale).clamp(1.0, avail_h),
-                );
-                let centered = Rect::from_center_size(thumb.center(), draw_size);
-                p.image(
-                    tex_id,
-                    centered,
-                    Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-                let thumb_hovered = thumb_resp.hovered();
-                p.rect_stroke(
-                    thumb,
-                    CornerRadius::same(8),
-                    Stroke::new(
-                        1.0,
-                        if thumb_hovered {
-                            theme::ACCENT_BORDER
-                        } else {
-                            theme::BORDER_SOFT
-                        },
-                    ),
-                    egui::StrokeKind::Inside,
-                );
-
-                let mut nav_dir: Option<isize> = None;
-                if count > 1 {
-                    let left_rect = Rect::from_center_size(
-                        egui::pos2(thumb.left() + 20.0, thumb.center().y),
-                        Vec2::splat(26.0),
-                    );
-                    let right_rect = Rect::from_center_size(
-                        egui::pos2(thumb.right() - 20.0, thumb.center().y),
-                        Vec2::splat(26.0),
-                    );
-                    if thumb_nav_button(
-                        ui,
-                        left_rect,
-                        ui.scope_id().with(("pin_group_thumb_prev", grp.id)),
-                        Icon::Collapse,
-                        "上一张",
-                    )
-                    .clicked()
-                    {
-                        nav_dir = Some(-1);
-                    }
-                    if thumb_nav_button(
-                        ui,
-                        right_rect,
-                        ui.scope_id().with(("pin_group_thumb_next", grp.id)),
-                        Icon::Expand,
-                        "下一张",
-                    )
-                    .clicked()
-                    {
-                        nav_dir = Some(1);
-                    }
-                }
-
-                if thumb_hovered && nav_dir.is_none() {
-                    // 悬停时提示可单击展开，让卡片用途一眼可辨。
-                    let hint_font = FontId::proportional(10.5);
-                    let hint = "单击展开";
-                    let hint_w = p
-                        .layout_no_wrap(hint.to_owned(), hint_font.clone(), Color32::WHITE)
+                    // 数量徽标（仅非编辑态展示）
+                    let badge_font = FontId::proportional(10.5);
+                    let badge_text = format!("{count} 张");
+                    let badge_w =
+                        p.layout_no_wrap(
+                            badge_text.clone(),
+                            badge_font.clone(),
+                            theme::palette().accent_hover,
+                        )
                         .size()
-                        .x
-                        + 14.0;
-                    let hint_rect = Rect::from_min_size(
-                        egui::pos2(thumb.right() - 8.0 - hint_w, thumb.bottom() - 8.0 - 20.0),
-                        Vec2::new(hint_w, 20.0),
+                        .x + 14.0;
+                    let badge_rect = Rect::from_center_size(
+                        egui::pos2(edit_rect.left() - 6.0 - badge_w * 0.5, header.center().y),
+                        Vec2::new(badge_w, 18.0),
                     );
-                    p.rect_filled(
-                        hint_rect,
-                        CornerRadius::same(10),
-                        Color32::from_rgba_unmultiplied(10, 12, 16, 200),
+
+                    // 左侧标题区即拖拽区；编辑时只留握把可拖，避免与文本选择冲突。
+                    let grip_rect =
+                        Rect::from_min_size(area.left_top(), Vec2::new(18.0, GROUP_HEADER_H));
+                    let drag_rect = if was_renaming {
+                        grip_rect
+                    } else {
+                        Rect::from_min_max(
+                            area.left_top(),
+                            egui::pos2(edit_rect.left() - 4.0, header.bottom()),
+                        )
+                    };
+                    let drag_resp = ui.interact(
+                        drag_rect,
+                        ui.scope_id().with(("pin_group_drag", grp.id)),
+                        Sense::drag(),
                     );
-                    p.text(
-                        hint_rect.center(),
-                        Align2::CENTER_CENTER,
-                        hint,
-                        hint_font,
+                    let drag_hovered = drag_resp.hovered();
+                    if drag_resp.drag_started() {
+                        // Windows 的 StartDrag 会进入系统移动循环（期间不跑 UI 帧），
+                        // 下一帧再记录最终位置，避免每帧 outer_rect → with_position 反馈。
+                        state.drag_pending = true;
+                        vp_ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                        vp_ctx.request_repaint();
+                    }
+                    let _ = drag_resp
+                        .on_hover_cursor(egui::CursorIcon::Grab)
+                        .on_hover_text("按住拖拽移动叠放卡片");
+                    draw_icon(
+                        &p,
+                        Rect::from_center_size(grip_rect.center(), Vec2::splat(14.0)),
+                        Icon::Grip,
+                        if drag_hovered && !was_renaming {
+                            theme::palette().text_dim
+                        } else {
+                            theme::palette().text_faint
+                        },
+                        1.6,
+                    );
+
+                    let title_left = area.left() + 24.0;
+                    let title_right = if was_renaming {
+                        edit_rect.left() - 6.0
+                    } else {
+                        badge_rect.left() - 8.0
+                    };
+                    let title_rect = Rect::from_min_max(
+                        egui::pos2(title_left, header.top() + 2.0),
+                        egui::pos2(title_right.max(title_left + 32.0), header.bottom() - 2.0),
+                    );
+
+                    // 标题：默认是清晰的文字标题；只有点击「编辑」或右键「重命名」后才出现输入框。
+                    let mut rename_handled = false;
+                    if was_renaming {
+                        let edit = ui.put(
+                            Rect::from_center_size(
+                                title_rect.center(),
+                                Vec2::new(title_rect.width(), 26.0),
+                            ),
+                            egui::TextEdit::singleline(&mut state.draft)
+                                .desired_width(title_rect.width())
+                                .font(FontId::proportional(13.0))
+                                .margin(Margin::symmetric(8, 4))
+                                .char_limit(24)
+                                .hint_text("分组名称"),
+                        );
+                        if state.focus_requested {
+                            edit.request_focus();
+                            state.focus_requested = false;
+                        }
+                        let esc = vp_ctx.input(|i| i.key_pressed(Key::Escape));
+                        if esc {
+                            // Esc：放弃修改，恢复原名。
+                            grp.name = state.original.clone();
+                            state.cancel_rename();
+                            rename_handled = true;
+                        } else if edit.lost_focus() {
+                            // Enter / 点击别处：提交（空名称保留原名）。
+                            if let Some(next) = state.commit_rename() {
+                                grp.name = next;
+                            }
+                            rename_handled = true;
+                        }
+                    } else {
+                        p.text(
+                            egui::pos2(title_left, header.top() + 4.0),
+                            Align2::LEFT_TOP,
+                            "叠放卡片",
+                            FontId::proportional(10.0),
+                            theme::palette().text_muted,
+                        );
+                        let name_font = FontId::proportional(13.5);
+                        let display_name =
+                            truncate_to_width(&p, &grp.name, name_font.clone(), title_rect.width());
+                        p.text(
+                            egui::pos2(title_left, header.top() + 17.0),
+                            Align2::LEFT_TOP,
+                            display_name,
+                            name_font,
+                            theme::palette().text,
+                        );
+                        p.rect_filled(
+                            badge_rect,
+                            CornerRadius::same(9),
+                            Color32::from_rgba_unmultiplied(59, 130, 246, 38),
+                        );
+                        p.rect_stroke(
+                            badge_rect,
+                            CornerRadius::same(9),
+                            Stroke::new(1.0, theme::palette().accent_border),
+                            egui::StrokeKind::Inside,
+                        );
+                        p.text(
+                            badge_rect.center(),
+                            Align2::CENTER_CENTER,
+                            badge_text,
+                            badge_font,
+                            theme::palette().accent_hover,
+                        );
+                    }
+
+                    // 右上角按钮
+                    if was_renaming {
+                        let save = card_icon_button(
+                            ui,
+                            edit_rect,
+                            ui.scope_id().with(("pin_group_save", grp.id)),
+                            Icon::Check,
+                            "保存名称 (Enter)",
+                            true,
+                        );
+                        if save.clicked() && !rename_handled {
+                            if let Some(next) = state.commit_rename() {
+                                grp.name = next;
+                            }
+                        }
+                        let cancel = card_icon_button(
+                            ui,
+                            close_rect,
+                            ui.scope_id().with(("pin_group_cancel", grp.id)),
+                            Icon::Close,
+                            "取消重命名 (Esc)",
+                            true,
+                        );
+                        // 点击取消时 TextEdit 已先因失焦提交；这里以「恢复原名」覆盖。
+                        if cancel.clicked() {
+                            grp.name = state.original.clone();
+                            state.cancel_rename();
+                        }
+                    } else {
+                        let edit_btn = card_icon_button(
+                            ui,
+                            edit_rect,
+                            ui.scope_id().with(("pin_group_edit", grp.id)),
+                            Icon::Edit,
+                            "重命名分组",
+                            true,
+                        );
+                        if edit_btn.clicked() {
+                            state.begin_rename(&grp.name);
+                        }
+                        let close_btn = card_icon_button(
+                            ui,
+                            close_rect,
+                            ui.scope_id().with(("pin_group_close", grp.id)),
+                            Icon::Close,
+                            "关闭整组贴图",
+                            true,
+                        );
+                        if close_btn.clicked() {
+                            pending_action = Some(PinAction::CloseGroup(grp.id));
+                        }
+                    }
+
+                    // 中部缩略图：单击展开；多图时左右两侧悬浮箭头切换。
+                    let thumb_resp = ui.interact(
+                        thumb,
+                        ui.scope_id().with(("pin_group_thumb", grp.id)),
+                        Sense::click(),
+                    );
+                    p.rect_filled(thumb, CornerRadius::same(8), theme::palette().bg_inset);
+                    let pad = 6.0_f32;
+                    let avail_w = (thumb.width() - pad * 2.0).max(1.0);
+                    let avail_h = (thumb.height() - pad * 2.0).max(1.0);
+                    let scale = (avail_w / img_w.max(1.0)).min(avail_h / img_h.max(1.0));
+                    let draw_size = Vec2::new(
+                        (img_w * scale).clamp(1.0, avail_w),
+                        (img_h * scale).clamp(1.0, avail_h),
+                    );
+                    let centered = Rect::from_center_size(thumb.center(), draw_size);
+                    p.image(
+                        tex_id,
+                        centered,
+                        Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                         Color32::WHITE,
                     );
-                }
+                    let thumb_hovered = thumb_resp.hovered();
+                    p.rect_stroke(
+                        thumb,
+                        CornerRadius::same(8),
+                        Stroke::new(
+                            1.0,
+                            if thumb_hovered {
+                                theme::palette().accent_border
+                            } else {
+                                theme::palette().border_soft
+                            },
+                        ),
+                        egui::StrokeKind::Inside,
+                    );
 
-                if let Some(dir) = nav_dir {
-                    grp.active_idx = if dir < 0 {
-                        (grp.active_idx + count - 1) % count
-                    } else {
-                        (grp.active_idx + 1) % count
-                    };
-                } else if thumb_resp.clicked() {
-                    grp.collapsed = false;
-                }
-
-                // 底部：上一张 / 页码 / 下一张 + 展开分组
-                let prev_rect = Rect::from_center_size(
-                    egui::pos2(area.left() + 13.0, footer.center().y),
-                    Vec2::splat(26.0),
-                );
-                let page_rect = Rect::from_center_size(
-                    egui::pos2(area.left() + 53.0, footer.center().y),
-                    Vec2::new(50.0, GROUP_FOOTER_H),
-                );
-                let next_rect = Rect::from_center_size(
-                    egui::pos2(area.left() + 93.0, footer.center().y),
-                    Vec2::splat(26.0),
-                );
-                let expand_rect = Rect::from_center_size(
-                    egui::pos2(area.right() - 43.0, footer.center().y),
-                    Vec2::new(86.0, 26.0),
-                );
-
-                let prev_resp = card_icon_button(
-                    ui,
-                    prev_rect,
-                    ui.scope_id().with(("pin_group_prev", grp.id)),
-                    Icon::Collapse,
-                    "上一张",
-                    count > 1,
-                );
-                let next_resp = card_icon_button(
-                    ui,
-                    next_rect,
-                    ui.scope_id().with(("pin_group_next", grp.id)),
-                    Icon::Expand,
-                    "下一张",
-                    count > 1,
-                );
-                if count > 1 {
-                    if prev_resp.clicked() {
-                        grp.active_idx = (grp.active_idx + count - 1) % count;
-                    } else if next_resp.clicked() {
-                        grp.active_idx = (grp.active_idx + 1) % count;
-                    }
-                }
-                p.text(
-                    page_rect.center(),
-                    Align2::CENTER_CENTER,
-                    format!("{} / {}", grp.active_idx + 1, count),
-                    FontId::proportional(11.5),
+                    let mut nav_dir: Option<isize> = None;
                     if count > 1 {
-                        theme::TEXT_DIM
-                    } else {
-                        theme::TEXT_FAINT
-                    },
-                );
+                        let left_rect = Rect::from_center_size(
+                            egui::pos2(thumb.left() + 20.0, thumb.center().y),
+                            Vec2::splat(26.0),
+                        );
+                        let right_rect = Rect::from_center_size(
+                            egui::pos2(thumb.right() - 20.0, thumb.center().y),
+                            Vec2::splat(26.0),
+                        );
+                        if thumb_nav_button(
+                            ui,
+                            left_rect,
+                            ui.scope_id().with(("pin_group_thumb_prev", grp.id)),
+                            Icon::Collapse,
+                            "上一张",
+                        )
+                        .clicked()
+                        {
+                            nav_dir = Some(-1);
+                        }
+                        if thumb_nav_button(
+                            ui,
+                            right_rect,
+                            ui.scope_id().with(("pin_group_thumb_next", grp.id)),
+                            Icon::Expand,
+                            "下一张",
+                        )
+                        .clicked()
+                        {
+                            nav_dir = Some(1);
+                        }
+                    }
 
-                let expand_resp = ui.interact(
-                    expand_rect,
-                    ui.scope_id().with(("pin_group_expand", grp.id)),
-                    Sense::click(),
-                );
-                let expand_fill = if expand_resp.is_pointer_button_down_on() {
-                    Color32::from_rgb(29, 78, 216)
-                } else if expand_resp.hovered() {
-                    theme::ACCENT_HOVER
-                } else {
-                    theme::ACCENT
-                };
-                p.rect_filled(expand_rect, CornerRadius::same(7), expand_fill);
-                p.text(
-                    expand_rect.center(),
-                    Align2::CENTER_CENTER,
-                    "展开分组",
-                    FontId::proportional(12.0),
-                    Color32::WHITE,
-                );
-                if expand_resp
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text("展开分组，恢复全部贴图")
-                    .clicked()
-                {
-                    grp.collapsed = false;
-                }
-            });
+                    if thumb_hovered && nav_dir.is_none() {
+                        // 悬停时提示可单击展开，让卡片用途一眼可辨。
+                        let hint_font = FontId::proportional(10.5);
+                        let hint = "单击展开";
+                        let hint_w = p
+                            .layout_no_wrap(hint.to_owned(), hint_font.clone(), Color32::WHITE)
+                            .size()
+                            .x
+                            + 14.0;
+                        let hint_rect = Rect::from_min_size(
+                            egui::pos2(thumb.right() - 8.0 - hint_w, thumb.bottom() - 8.0 - 20.0),
+                            Vec2::new(hint_w, 20.0),
+                        );
+                        p.rect_filled(
+                            hint_rect,
+                            CornerRadius::same(10),
+                            Color32::from_rgba_unmultiplied(10, 12, 16, 200),
+                        );
+                        p.text(
+                            hint_rect.center(),
+                            Align2::CENTER_CENTER,
+                            hint,
+                            hint_font,
+                            Color32::WHITE,
+                        );
+                    }
+
+                    if let Some(dir) = nav_dir {
+                        grp.active_idx = if dir < 0 {
+                            (grp.active_idx + count - 1) % count
+                        } else {
+                            (grp.active_idx + 1) % count
+                        };
+                    } else if thumb_resp.clicked() {
+                        grp.collapsed = false;
+                    }
+
+                    // 底部：上一张 / 页码 / 下一张 + 展开分组
+                    let prev_rect = Rect::from_center_size(
+                        egui::pos2(area.left() + 13.0, footer.center().y),
+                        Vec2::splat(26.0),
+                    );
+                    let page_rect = Rect::from_center_size(
+                        egui::pos2(area.left() + 53.0, footer.center().y),
+                        Vec2::new(50.0, GROUP_FOOTER_H),
+                    );
+                    let next_rect = Rect::from_center_size(
+                        egui::pos2(area.left() + 93.0, footer.center().y),
+                        Vec2::splat(26.0),
+                    );
+                    let expand_rect = Rect::from_center_size(
+                        egui::pos2(area.right() - 43.0, footer.center().y),
+                        Vec2::new(86.0, 26.0),
+                    );
+
+                    let prev_resp = card_icon_button(
+                        ui,
+                        prev_rect,
+                        ui.scope_id().with(("pin_group_prev", grp.id)),
+                        Icon::Collapse,
+                        "上一张",
+                        count > 1,
+                    );
+                    let next_resp = card_icon_button(
+                        ui,
+                        next_rect,
+                        ui.scope_id().with(("pin_group_next", grp.id)),
+                        Icon::Expand,
+                        "下一张",
+                        count > 1,
+                    );
+                    if count > 1 {
+                        if prev_resp.clicked() {
+                            grp.active_idx = (grp.active_idx + count - 1) % count;
+                        } else if next_resp.clicked() {
+                            grp.active_idx = (grp.active_idx + 1) % count;
+                        }
+                    }
+                    p.text(
+                        page_rect.center(),
+                        Align2::CENTER_CENTER,
+                        format!("{} / {}", grp.active_idx + 1, count),
+                        FontId::proportional(11.5),
+                        if count > 1 {
+                            theme::palette().text_dim
+                        } else {
+                            theme::palette().text_faint
+                        },
+                    );
+
+                    let expand_resp = ui.interact(
+                        expand_rect,
+                        ui.scope_id().with(("pin_group_expand", grp.id)),
+                        Sense::click(),
+                    );
+                    let expand_fill = if expand_resp.is_pointer_button_down_on() {
+                        theme::palette().accent
+                    } else if expand_resp.hovered() {
+                        theme::palette().accent_action_hover
+                    } else {
+                        theme::palette().accent
+                    };
+                    p.rect_filled(expand_rect, CornerRadius::same(7), expand_fill);
+                    p.text(
+                        expand_rect.center(),
+                        Align2::CENTER_CENTER,
+                        "展开分组",
+                        FontId::proportional(12.0),
+                        Color32::WHITE,
+                    );
+                    if expand_resp
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("展开分组，恢复全部贴图")
+                        .clicked()
+                    {
+                        grp.collapsed = false;
+                    }
+                });
 
             // 右键菜单：用 container_context_menu，右键落在缩略图/按钮上也能弹出。
             if !was_renaming {
@@ -974,7 +1001,7 @@ pub fn render_pin_windows(
                     ui.label(
                         egui::RichText::new(format!("{} · {} 张", grp.name, count))
                             .size(11.5)
-                            .color(theme::TEXT_DIM),
+                            .color(theme::palette().text_dim),
                     );
                     ui.separator();
                     if ui.button("重命名分组…").clicked() {
@@ -1206,7 +1233,7 @@ mod tests {
         for clipped in &out.shapes {
             walk_shapes(&clipped.shape, &mut |s| {
                 if let Shape::Rect(r) = s
-                    && r.fill == theme::BG_PANEL
+                    && r.fill == theme::palette().bg_panel
                     && r.corner_radius == CornerRadius::same(12)
                     && r.rect.width() > 200.0
                 {
@@ -1214,7 +1241,9 @@ mod tests {
                 }
             });
         }
-        found.expect("group card frame should be painted").shrink(11.0)
+        found
+            .expect("group card frame should be painted")
+            .shrink(11.0)
     }
 
     #[test]
@@ -1342,10 +1371,7 @@ mod tests {
         h.key(Key::Escape);
         h.idle();
         assert_eq!(h.groups[0].name, committed, "Esc 应放弃修改并恢复原名");
-        assert!(
-            !h.groups[0].name.contains("ZZZ"),
-            "取消后不应保留草稿内容"
-        );
+        assert!(!h.groups[0].name.contains("ZZZ"), "取消后不应保留草稿内容");
     }
 
     #[test]

@@ -70,31 +70,30 @@ pub fn recognize_image_local(img: &RgbaImage, language_pref: &str) -> Result<Ocr
 
     // 对过小图像适度放大、对超限图像等比缩放，并在返回坐标时还原比例
     let mut scale_to_orig = 1.0_f32;
-    let prepared: std::borrow::Cow<'_, RgbaImage> =
-        if img.width() > max_dim || img.height() > max_dim {
-            let ratio = (max_dim as f32 / img.width() as f32)
-                .min(max_dim as f32 / img.height() as f32);
-            let nw = ((img.width() as f32 * ratio).round() as u32).max(1);
-            let nh = ((img.height() as f32 * ratio).round() as u32).max(1);
-            scale_to_orig = img.width() as f32 / nw as f32;
-            std::borrow::Cow::Owned(image::imageops::resize(img, nw, nh, FilterType::Triangle))
-        } else if img.width() < 40 || img.height() < 40 {
-            let factor = 2u32;
-            scale_to_orig = 1.0 / factor as f32;
-            std::borrow::Cow::Owned(image::imageops::resize(
-                img,
-                img.width() * factor,
-                img.height() * factor,
-                FilterType::CatmullRom,
-            ))
-        } else {
-            std::borrow::Cow::Borrowed(img)
-        };
+    let prepared: std::borrow::Cow<'_, RgbaImage> = if img.width() > max_dim
+        || img.height() > max_dim
+    {
+        let ratio = (max_dim as f32 / img.width() as f32).min(max_dim as f32 / img.height() as f32);
+        let nw = ((img.width() as f32 * ratio).round() as u32).max(1);
+        let nh = ((img.height() as f32 * ratio).round() as u32).max(1);
+        scale_to_orig = img.width() as f32 / nw as f32;
+        std::borrow::Cow::Owned(image::imageops::resize(img, nw, nh, FilterType::Triangle))
+    } else if img.width() < 40 || img.height() < 40 {
+        let factor = 2u32;
+        scale_to_orig = 1.0 / factor as f32;
+        std::borrow::Cow::Owned(image::imageops::resize(
+            img,
+            img.width() * factor,
+            img.height() * factor,
+            FilterType::CatmullRom,
+        ))
+    } else {
+        std::borrow::Cow::Borrowed(img)
+    };
 
     let engine = if language_pref.is_empty() || language_pref == "auto" {
-        OcrEngine::TryCreateFromUserProfileLanguages().map_err(|e| {
-            format!("初始化本地 OCR 引擎失败（请确认 Windows 已安装语言包）: {e}")
-        })?
+        OcrEngine::TryCreateFromUserProfileLanguages()
+            .map_err(|e| format!("初始化本地 OCR 引擎失败（请确认 Windows 已安装语言包）: {e}"))?
     } else {
         let h_tag = HSTRING::from(language_pref);
         let lang = Language::CreateLanguage(&h_tag)
@@ -148,10 +147,7 @@ pub fn recognize_image_local(img: &RgbaImage, language_pref: &str) -> Result<Ocr
         let Ok(line) = lines_view.GetAt(i) else {
             continue;
         };
-        let line_text = line
-            .Text()
-            .map(|s| s.to_string_lossy())
-            .unwrap_or_default();
+        let line_text = line.Text().map(|s| s.to_string_lossy()).unwrap_or_default();
         let mut words = Vec::new();
         let mut min_x = f32::MAX;
         let mut min_y = f32::MAX;

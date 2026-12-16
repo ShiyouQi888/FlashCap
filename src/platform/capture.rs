@@ -217,7 +217,9 @@ pub fn capture_desktop_snapshot(
 
 /// 获取光标所在显示器的物理矩形（用于「录制当前屏幕」）。
 /// 若无法定位光标，退化为捕获到的第一台显示器。
-pub fn monitor_region_at_cursor(all_monitors: bool) -> Result<crate::core::recorder::RecordRegion, String> {
+pub fn monitor_region_at_cursor(
+    all_monitors: bool,
+) -> Result<crate::core::recorder::RecordRegion, String> {
     let monitors = Monitor::all().map_err(|e| format!("枚举显示器失败: {e}"))?;
     if monitors.is_empty() {
         return Err("未检测到可用显示器".to_string());
@@ -229,7 +231,10 @@ pub fn monitor_region_at_cursor(all_monitors: bool) -> Result<crate::core::recor
         let mut max_y = i32::MIN;
         for m in &monitors {
             let (x, y) = (m.x().unwrap_or(0), m.y().unwrap_or(0));
-            let (w, h) = (m.width().unwrap_or(0) as i32, m.height().unwrap_or(0) as i32);
+            let (w, h) = (
+                m.width().unwrap_or(0) as i32,
+                m.height().unwrap_or(0) as i32,
+            );
             min_x = min_x.min(x);
             min_y = min_y.min(y);
             max_x = max_x.max(x + w);
@@ -244,13 +249,19 @@ pub fn monitor_region_at_cursor(all_monitors: bool) -> Result<crate::core::recor
     }
 
     let cursor = get_cursor_screen_pos();
-    let target = cursor.and_then(|(cx, cy)| {
-        monitors.iter().find(|m| {
-            let (mx, my) = (m.x().unwrap_or(0), m.y().unwrap_or(0));
-            let (mw, mh) = (m.width().unwrap_or(0) as i32, m.height().unwrap_or(0) as i32);
-            cx >= mx && cx < mx + mw && cy >= my && cy < my + mh
+    let target = cursor
+        .and_then(|(cx, cy)| {
+            monitors.iter().find(|m| {
+                let (mx, my) = (m.x().unwrap_or(0), m.y().unwrap_or(0));
+                let (mw, mh) = (
+                    m.width().unwrap_or(0) as i32,
+                    m.height().unwrap_or(0) as i32,
+                );
+                cx >= mx && cx < mx + mw && cy >= my && cy < my + mh
+            })
         })
-    }).or_else(|| monitors.iter().find(|m| m.is_primary().unwrap_or(false))).or_else(|| monitors.first());
+        .or_else(|| monitors.iter().find(|m| m.is_primary().unwrap_or(false)))
+        .or_else(|| monitors.first());
 
     match target {
         Some(m) => Ok(crate::core::recorder::RecordRegion::new(

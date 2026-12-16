@@ -38,7 +38,7 @@ pub fn render_record_page(
         Icon::Shield,
         "本地处理 · 无音频",
         "录制全程在本机完成，不上传任何数据；当前版本不采集系统声音与麦克风，成片为无声视频。GIF 体积较大，建议控制在 30 秒内并适当降低帧率。",
-        theme::SUCCESS,
+        theme::palette().success,
     );
 
     before != RecordPageSnapshot::capture(config)
@@ -91,9 +91,9 @@ fn summary_card(ui: &mut Ui, config: &AppConfig) {
         "实际生效"
     };
     let fps_tone = if gif && raw_fps > 20 {
-        theme::WARNING
+        theme::palette().warning
     } else {
-        theme::TEXT_DIM
+        theme::palette().text_dim
     };
     let duration_value = duration_text(max_secs);
     let ext_value = format!(".{}", format.extension());
@@ -105,24 +105,29 @@ fn summary_card(ui: &mut Ui, config: &AppConfig) {
         "以下参数将在下一次开始录制时生效；修改会即时保存",
         |ui| {
             let tiles = [
-                ("录制格式", format_short, format_sub, theme::TEXT_DIM),
+                (
+                    "录制格式",
+                    format_short,
+                    format_sub,
+                    theme::palette().text_dim,
+                ),
                 ("帧率", fps_value.as_str(), fps_sub, fps_tone),
                 (
                     "时长上限",
                     duration_value.as_str(),
                     "到点自动结束",
-                    theme::TEXT_DIM,
+                    theme::palette().text_dim,
                 ),
                 (
                     "输出",
                     ext_value.as_str(),
                     "自动加入文件管理",
-                    theme::SUCCESS,
+                    theme::palette().success,
                 ),
             ];
             stat_tiles(ui, &tiles);
             ui.add_space(10.0);
-            hrule(ui, theme::BORDER_SOFT);
+            hrule(ui, theme::palette().border_soft);
             ui.add_space(8.0);
             flow_row(ui, &config.hotkeys.screen_record);
         },
@@ -132,7 +137,7 @@ fn summary_card(ui: &mut Ui, config: &AppConfig) {
 /// 四格配置摘要：小标题 + 大号值 + 辅助说明。
 fn stat_tiles(ui: &mut Ui, tiles: &[(&str, &str, &str, Color32)]) {
     let count = tiles.len().max(1);
-    let gap = 8.0_f32;
+    let gap = theme::SPACE_4 * 2.0;
     let avail = ui.available_width();
     let tile_w = ((avail - gap * (count as f32 - 1.0)) / count as f32).max(80.0);
     let tile_h = 66.0_f32;
@@ -142,11 +147,15 @@ fn stat_tiles(ui: &mut Ui, tiles: &[(&str, &str, &str, Color32)]) {
         for (label, value, sub, tone) in tiles {
             let (rect, _) = ui.allocate_exact_size(Vec2::new(tile_w, tile_h), Sense::hover());
             let p = ui.painter();
-            p.rect_filled(rect, CornerRadius::same(9), theme::BG_INSET);
+            p.rect_filled(
+                rect,
+                CornerRadius::same(theme::RADIUS_CONTROL),
+                theme::palette().bg_inset,
+            );
             p.rect_stroke(
                 rect,
-                CornerRadius::same(9),
-                Stroke::new(1.0, theme::BORDER_SOFT),
+                CornerRadius::same(theme::RADIUS_CONTROL),
+                Stroke::new(1.0, theme::palette().border_soft),
                 egui::StrokeKind::Inside,
             );
             let x = rect.min.x + 10.0;
@@ -155,14 +164,14 @@ fn stat_tiles(ui: &mut Ui, tiles: &[(&str, &str, &str, Color32)]) {
                 Align2::LEFT_TOP,
                 *label,
                 FontId::proportional(10.2),
-                theme::TEXT_MUTED,
+                theme::palette().text_muted,
             );
             p.text(
                 Pos2::new(x, rect.min.y + 24.0),
                 Align2::LEFT_TOP,
                 *value,
                 FontId::proportional(17.5),
-                theme::TEXT,
+                theme::palette().text,
             );
             p.text(
                 Pos2::new(x, rect.min.y + 47.0),
@@ -179,11 +188,11 @@ fn stat_tiles(ui: &mut Ui, tiles: &[(&str, &str, &str, Color32)]) {
 fn flow_row(ui: &mut Ui, hotkey: &str) {
     let hotkey = hotkey.trim();
     let text = if hotkey.is_empty() {
-        "从托盘或悬浮条启动 → 选择范围 → 3 秒倒计时 → 录制中可暂停 / 结束 → 自动保存并加入「文件管理」"
+        "从托盘或悬浮条打开选项 → 选择范围或尺寸 → 3 秒倒计时 → 录制中可暂停 / 结束 → 自动保存并加入「文件管理」"
             .to_string()
     } else {
         format!(
-            "按 {hotkey} 或从托盘启动 → 选择范围 → 3 秒倒计时 → 录制中可暂停 / 结束 → 自动保存并加入「文件管理」"
+            "按 {hotkey} 或从托盘打开选项 → 选择范围或尺寸 → 3 秒倒计时 → 录制中可暂停 / 结束 → 自动保存并加入「文件管理」"
         )
     };
     ui.horizontal_top(|ui| {
@@ -193,13 +202,17 @@ fn flow_row(ui: &mut Ui, hotkey: &str) {
             ui.painter(),
             Rect::from_center_size(r.center(), Vec2::splat(13.0)),
             Icon::Info,
-            theme::ACCENT_HOVER,
+            theme::palette().accent_hover,
             1.5,
         );
         ui.add(
-            Label::new(RichText::new(text).size(11.3).color(theme::TEXT_DIM))
-                .wrap()
-                .selectable(false),
+            Label::new(
+                RichText::new(text)
+                    .size(11.3)
+                    .color(theme::palette().text_dim),
+            )
+            .wrap()
+            .selectable(false),
         );
     });
 }
@@ -293,40 +306,40 @@ fn format_option_card(
         let p = ui.painter();
         let fill = if selected {
             blend(
-                theme::BG_SURFACE,
-                theme::ACCENT,
+                theme::palette().bg_surface,
+                theme::palette().accent,
                 if hovered { 0.20 } else { 0.14 },
             )
         } else if pressed {
-            theme::BG_PRESSED
+            theme::palette().bg_pressed
         } else if hovered {
-            theme::BG_SURFACE_HOVER
+            theme::palette().bg_surface_hover
         } else {
-            theme::BG_INSET
+            theme::palette().bg_inset
         };
-        p.rect_filled(rect, CornerRadius::same(10), fill);
+        p.rect_filled(rect, CornerRadius::same(theme::RADIUS_CARD), fill);
         let border = if selected {
             if hovered {
-                theme::ACCENT_HOVER
+                theme::palette().accent_hover
             } else {
-                theme::ACCENT_BORDER
+                theme::palette().accent_border
             }
         } else if hovered || focused {
-            theme::BORDER
+            theme::palette().border
         } else {
-            theme::BORDER_SOFT
+            theme::palette().border_soft
         };
         p.rect_stroke(
             rect,
-            CornerRadius::same(10),
+            CornerRadius::same(theme::RADIUS_CARD),
             Stroke::new(if selected { 1.5 } else { 1.0 }, border),
             egui::StrokeKind::Inside,
         );
         if focused {
             p.rect_stroke(
                 rect.shrink(1.5),
-                CornerRadius::same(9),
-                Stroke::new(1.0, theme::ACCENT_HOVER),
+                CornerRadius::same(theme::RADIUS_CARD),
+                Stroke::new(2.0, theme::palette().accent_focus),
                 egui::StrokeKind::Inside,
             );
         }
@@ -338,10 +351,10 @@ fn format_option_card(
         );
         p.rect_filled(
             badge,
-            CornerRadius::same(9),
+            CornerRadius::same(theme::RADIUS_CONTROL),
             blend(
                 fill,
-                theme::ACCENT,
+                theme::palette().accent,
                 if selected {
                     0.26
                 } else if hovered {
@@ -356,11 +369,11 @@ fn format_option_card(
             Rect::from_center_size(badge.center(), Vec2::splat(18.0)),
             icon,
             if selected {
-                theme::ACCENT_HOVER
+                theme::palette().accent_hover
             } else if hovered {
-                theme::TEXT
+                theme::palette().text
             } else {
-                theme::TEXT_DIM
+                theme::palette().text_dim
             },
             1.8,
         );
@@ -372,14 +385,14 @@ fn format_option_card(
             Align2::LEFT_TOP,
             title,
             FontId::proportional(13.4),
-            theme::TEXT,
+            theme::palette().text,
         );
         p.text(
             Pos2::new(text_x, rect.min.y + 32.0),
             Align2::LEFT_TOP,
             desc,
             FontId::proportional(11.2),
-            theme::TEXT_DIM,
+            theme::palette().text_dim,
         );
         p.text(
             Pos2::new(text_x, rect.min.y + 51.0),
@@ -387,16 +400,16 @@ fn format_option_card(
             meta,
             FontId::proportional(10.4),
             if selected {
-                theme::ACCENT_HOVER
+                theme::palette().accent_hover
             } else {
-                theme::TEXT_MUTED
+                theme::palette().text_muted
             },
         );
 
         // 单选圆点 / 勾选
         let c = Pos2::new(rect.max.x - 20.0, rect.min.y + 21.0);
         if selected {
-            p.circle_filled(c, 8.0, theme::ACCENT);
+            p.circle_filled(c, 8.0, theme::palette().accent);
             draw_icon(
                 p,
                 Rect::from_center_size(c, Vec2::splat(11.0)),
@@ -405,16 +418,16 @@ fn format_option_card(
                 2.0,
             );
         } else {
-            p.circle_filled(c, 7.5, theme::BG_INSET);
+            p.circle_filled(c, 7.5, theme::palette().bg_inset);
             p.circle_stroke(
                 c,
                 7.0,
                 Stroke::new(
                     1.2,
                     if hovered {
-                        theme::BORDER
+                        theme::palette().border
                     } else {
-                        theme::BORDER_SOFT
+                        theme::palette().border_soft
                     },
                 ),
             );
@@ -464,13 +477,17 @@ fn params_card(ui: &mut Ui, config: &mut AppConfig) {
                                 "当前 {} fps 超出 GIF 上限，实际按 20 fps 录制",
                                 config.record.fps
                             ),
-                            theme::WARNING,
+                            theme::palette().warning,
                         );
                     }
                     ui.add_space(7.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-                        ui.label(RichText::new("常用").size(10.8).color(theme::TEXT_MUTED));
+                        ui.label(
+                            RichText::new("常用")
+                                .size(10.8)
+                                .color(theme::palette().text_muted),
+                        );
                         for v in [10u32, 15, 20, 24, 30] {
                             let label = v.to_string();
                             if preset_chip(
@@ -491,7 +508,7 @@ fn params_card(ui: &mut Ui, config: &mut AppConfig) {
             );
 
             ui.add_space(2.0);
-            hrule(ui, theme::BORDER_SOFT);
+            hrule(ui, theme::palette().border_soft);
             ui.add_space(10.0);
 
             // 时长上限：仅显示当前格式，另一格式的上限保留并提示
@@ -532,7 +549,11 @@ fn params_card(ui: &mut Ui, config: &mut AppConfig) {
                 ui.add_space(7.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-                    ui.label(RichText::new("常用").size(10.8).color(theme::TEXT_MUTED));
+                    ui.label(
+                        RichText::new("常用")
+                            .size(10.8)
+                            .color(theme::palette().text_muted),
+                    );
                     let presets: &[(u32, &str)] = if gif {
                         &[
                             (10, "10 秒"),
@@ -590,7 +611,7 @@ fn params_card(ui: &mut Ui, config: &mut AppConfig) {
                         duration_text(cur),
                         duration_text(other)
                     ),
-                    theme::TEXT_MUTED,
+                    theme::palette().text_muted,
                 );
             });
         },
@@ -643,7 +664,7 @@ fn output_card(ui: &mut Ui, config: &mut AppConfig, cmd_tx: &Sender<AppCommand>)
                         ui,
                         Icon::Check,
                         "录制完成后自动加入「文件管理」，可在其中播放或打开所在文件夹",
-                        theme::SUCCESS,
+                        theme::palette().success,
                     );
 
                     if config
@@ -659,7 +680,7 @@ fn output_card(ui: &mut Ui, config: &mut AppConfig, cmd_tx: &Sender<AppCommand>)
                             ui,
                             Icon::Warning,
                             "目录为空，将回退到程序当前工作目录",
-                            theme::WARNING,
+                            theme::palette().warning,
                         );
                     }
                 },
@@ -678,11 +699,15 @@ fn path_chip(ui: &mut Ui, path: &std::path::Path, width: f32) -> Response {
     } else {
         full.clone()
     };
-    let color = if empty { theme::WARNING } else { theme::TEXT };
+    let color = if empty {
+        theme::palette().warning
+    } else {
+        theme::palette().text
+    };
 
     let inner = Frame::NONE
-        .fill(theme::BG_INSET)
-        .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
+        .fill(theme::palette().bg_inset)
+        .stroke(Stroke::new(1.0, theme::palette().border_soft))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(10, 7))
         .show(ui, |ui| {
@@ -695,7 +720,7 @@ fn path_chip(ui: &mut Ui, path: &std::path::Path, width: f32) -> Response {
                     ui.painter(),
                     Rect::from_center_size(r.center(), Vec2::splat(13.0)),
                     Icon::Folder,
-                    theme::ACCENT_HOVER,
+                    theme::palette().accent_hover,
                     1.5,
                 );
                 ui.add_space(6.0);
@@ -745,9 +770,9 @@ fn hrule(ui: &mut Ui, color: Color32) {
 /// 卡片容器：图标 + 标题 + 说明，内容由调用方提供（与设置中心其他页风格一致）。
 fn card(ui: &mut Ui, icon: Icon, title: &str, desc: &str, add: impl FnOnce(&mut Ui)) {
     Frame::NONE
-        .fill(theme::BG_SURFACE)
-        .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
-        .corner_radius(CornerRadius::same(12))
+        .fill(theme::palette().bg_surface)
+        .stroke(Stroke::new(1.0, theme::palette().border_soft))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
         .inner_margin(Margin::symmetric(18, 14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -759,17 +784,26 @@ fn card(ui: &mut Ui, icon: Icon, title: &str, desc: &str, add: impl FnOnce(&mut 
                     ui.painter(),
                     Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
                     icon,
-                    theme::ACCENT_HOVER,
+                    theme::palette().accent_hover,
                     1.8,
                 );
                 ui.add_space(5.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(RichText::new(title).size(13.2).strong().color(theme::TEXT));
+                    ui.label(
+                        RichText::new(title)
+                            .size(13.2)
+                            .strong()
+                            .color(theme::palette().text),
+                    );
                     if !desc.is_empty() {
                         ui.add(
-                            Label::new(RichText::new(desc).size(11.4).color(theme::TEXT_DIM))
-                                .wrap(),
+                            Label::new(
+                                RichText::new(desc)
+                                    .size(11.4)
+                                    .color(theme::palette().text_dim),
+                            )
+                            .wrap(),
                         );
                     }
                 });
@@ -782,12 +816,12 @@ fn card(ui: &mut Ui, icon: Icon, title: &str, desc: &str, add: impl FnOnce(&mut 
 
 /// 提示 / 警语卡片（弱色底 + 图标 + 标题 + 自动换行说明）。
 fn callout(ui: &mut Ui, icon: Icon, title: &str, text: &str, tone: Color32) {
-    let fill = blend(theme::BG_SURFACE, tone, 0.07);
-    let border = blend(theme::BORDER_SOFT, tone, 0.32);
+    let fill = blend(theme::palette().bg_surface, tone, 0.07);
+    let border = blend(theme::palette().border_soft, tone, 0.32);
     Frame::NONE
         .fill(fill)
         .stroke(Stroke::new(1.0, border))
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
         .inner_margin(Margin::symmetric(14, 12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -797,8 +831,8 @@ fn callout(ui: &mut Ui, icon: Icon, title: &str, text: &str, tone: Color32) {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
                 ui.painter().rect_filled(
                     r,
-                    CornerRadius::same(7),
-                    blend(theme::BG_SURFACE, tone, 0.17),
+                    CornerRadius::same(theme::RADIUS_CONTROL),
+                    blend(theme::palette().bg_surface, tone, 0.17),
                 );
                 draw_icon(
                     ui.painter(),
@@ -811,10 +845,20 @@ fn callout(ui: &mut Ui, icon: Icon, title: &str, text: &str, tone: Color32) {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     if !title.is_empty() {
-                        ui.label(RichText::new(title).size(12.3).strong().color(theme::TEXT));
+                        ui.label(
+                            RichText::new(title)
+                                .size(12.3)
+                                .strong()
+                                .color(theme::palette().text),
+                        );
                     }
                     ui.add(
-                        Label::new(RichText::new(text).size(11.5).color(theme::TEXT_DIM)).wrap(),
+                        Label::new(
+                            RichText::new(text)
+                                .size(11.5)
+                                .color(theme::palette().text_dim),
+                        )
+                        .wrap(),
                     );
                 });
             });
@@ -833,9 +877,16 @@ fn setting_row(ui: &mut Ui, label: &str, desc: &str, add: impl FnOnce(&mut Ui, f
             ui.set_width(label_w);
             ui.spacing_mut().item_spacing.y = 3.0;
             ui.add_space(0.5);
-            ui.label(RichText::new(label).size(13.0).color(theme::TEXT));
+            ui.label(RichText::new(label).size(13.0).color(theme::palette().text));
             if !desc.is_empty() {
-                ui.add(Label::new(RichText::new(desc).size(11.3).color(theme::TEXT_DIM)).wrap());
+                ui.add(
+                    Label::new(
+                        RichText::new(desc)
+                            .size(11.3)
+                            .color(theme::palette().text_dim),
+                    )
+                    .wrap(),
+                );
             }
         });
         ui.add_space(20.0);
@@ -880,7 +931,7 @@ fn preset_chip(
     let font = FontId::proportional(11.2);
     let galley = ui
         .painter()
-        .layout_no_wrap(label.to_owned(), font, theme::TEXT);
+        .layout_no_wrap(label.to_owned(), font, theme::palette().text);
     let chip_w = galley.size().x + 20.0;
     let (_, rect) = ui.allocate_space(Vec2::new(chip_w, 24.0));
     let id = ui.make_persistent_id(("flashcap_record_preset", salt, value));
@@ -892,20 +943,20 @@ fn preset_chip(
     {
         let p = ui.painter();
         let fill = if selected {
-            blend(theme::BG_SURFACE, theme::ACCENT, 0.18)
+            blend(theme::palette().bg_surface, theme::palette().accent, 0.18)
         } else if pressed {
-            theme::BG_PRESSED
+            theme::palette().bg_pressed
         } else if hovered {
-            theme::BG_HOVER
+            theme::palette().bg_hover
         } else {
-            theme::BG_INSET
+            theme::palette().bg_inset
         };
         let border = if selected {
-            theme::ACCENT_BORDER
+            theme::palette().accent_border
         } else if hovered || focused {
-            theme::BORDER
+            theme::palette().border
         } else {
-            theme::BORDER_SOFT
+            theme::palette().border_soft
         };
         p.rect_filled(rect, CornerRadius::same(6), fill);
         p.rect_stroke(
@@ -918,16 +969,16 @@ fn preset_chip(
             p.rect_stroke(
                 rect.shrink(1.0),
                 CornerRadius::same(5),
-                Stroke::new(1.0, theme::ACCENT_HOVER),
+                Stroke::new(2.0, theme::palette().accent_focus),
                 egui::StrokeKind::Inside,
             );
         }
         let text_color = if selected {
-            theme::ACCENT_HOVER
+            theme::palette().accent_hover
         } else if hovered {
-            theme::TEXT
+            theme::palette().text
         } else {
-            theme::TEXT_DIM
+            theme::palette().text_dim
         };
         p.galley(
             Pos2::new(

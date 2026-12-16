@@ -69,7 +69,12 @@ impl PixelRect {
         let y1 = self.y.clamp(bounds.y, bounds.bottom());
         let x2 = self.right().clamp(bounds.x, bounds.right());
         let y2 = self.bottom().clamp(bounds.y, bounds.bottom());
-        Self::new(x1.min(x2), y1.min(y2), (x2 - x1).max(0.0), (y2 - y1).max(0.0))
+        Self::new(
+            x1.min(x2),
+            y1.min(y2),
+            (x2 - x1).max(0.0),
+            (y2 - y1).max(0.0),
+        )
     }
 
     pub fn translate_clamped(self, dx: f32, dy: f32, bounds: Self) -> Self {
@@ -326,9 +331,9 @@ impl AnnotationItem {
                 if points.len() == 1 {
                     points[0].distance_to(pt) <= tolerance + radius + 3.0
                 } else {
-                    points.windows(2).any(|w| {
-                        dist_point_to_segment(pt, w[0], w[1]) <= tolerance + radius + 3.0
-                    })
+                    points
+                        .windows(2)
+                        .any(|w| dist_point_to_segment(pt, w[0], w[1]) <= tolerance + radius + 3.0)
                 }
             }
             AnnotationKind::Text { .. } => {
@@ -377,9 +382,9 @@ impl AnnotationItem {
             AnnotationKind::Rect { start, end, .. }
             | AnnotationKind::Ellipse { start, end, .. }
             | AnnotationKind::Arrow { start, end, .. } => Some((*start, *end)),
-            AnnotationKind::Mosaic { points, is_rect, .. } if *is_rect && points.len() >= 2 => {
-                Some((points[0], points[1]))
-            }
+            AnnotationKind::Mosaic {
+                points, is_rect, ..
+            } if *is_rect && points.len() >= 2 => Some((points[0], points[1])),
             _ => None,
         }
     }
@@ -392,12 +397,12 @@ impl AnnotationItem {
                 ResizeHandle::Start => *start = pos,
                 ResizeHandle::End => *end = pos,
             },
-            AnnotationKind::Mosaic { points, is_rect, .. } if *is_rect && points.len() >= 2 => {
-                match handle {
-                    ResizeHandle::Start => points[0] = pos,
-                    ResizeHandle::End => points[1] = pos,
-                }
-            }
+            AnnotationKind::Mosaic {
+                points, is_rect, ..
+            } if *is_rect && points.len() >= 2 => match handle {
+                ResizeHandle::Start => points[0] = pos,
+                ResizeHandle::End => points[1] = pos,
+            },
             _ => {}
         }
     }
@@ -596,15 +601,17 @@ mod tests {
     fn test_max_items_limit() {
         let mut store = AnnotationStore::new();
         for i in 0..MAX_ANNOTATION_ITEMS {
-            assert!(store
-                .add_item(AnnotationKind::Arrow {
-                    start: PixelPoint::new(0.0, i as f32),
-                    end: PixelPoint::new(10.0, i as f32),
-                    color: RgbaColor::BLUE,
-                    stroke_width: 2.0,
-                    head_size: 10.0,
-                })
-                .is_ok());
+            assert!(
+                store
+                    .add_item(AnnotationKind::Arrow {
+                        start: PixelPoint::new(0.0, i as f32),
+                        end: PixelPoint::new(10.0, i as f32),
+                        color: RgbaColor::BLUE,
+                        stroke_width: 2.0,
+                        head_size: 10.0,
+                    })
+                    .is_ok()
+            );
         }
         let err = store.add_item(AnnotationKind::Arrow {
             start: PixelPoint::new(0.0, 0.0),
@@ -635,7 +642,10 @@ mod tests {
             Some(id)
         );
         // Empty interior miss
-        assert_eq!(store.hit_test_topmost(PixelPoint::new(60.0, 60.0), 6.0), None);
+        assert_eq!(
+            store.hit_test_topmost(PixelPoint::new(60.0, 60.0), 6.0),
+            None
+        );
         assert!(store.delete_selected());
         assert!(store.items.is_empty());
     }

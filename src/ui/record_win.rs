@@ -27,7 +27,7 @@ pub enum RecordScopeChoice {
 pub enum RecordSetupAction {
     /// 用户选择了某类录制范围
     Start(RecordScopeChoice),
-    /// 常用视频尺寸预设：由 App 在光标所在显示器上居中创建固定尺寸录制区域并走倒计时
+    /// 常用视频尺寸预设：先跟随鼠标定位固定尺寸区域，单击确认后进入倒计时
     StartPreset {
         width: u32,
         height: u32,
@@ -217,17 +217,17 @@ fn preset_card_width(avail: f32, cols: usize) -> f32 {
 
 // ───────────────────────── 范围选择窗 ─────────────────────────
 
-const SETUP_W: f32 = 900.0;
-const SETUP_H: f32 = 384.0;
-const SETUP_PAD_X: i8 = 22;
-const SETUP_PAD_Y: i8 = 18;
+const SETUP_W: f32 = 840.0;
+const SETUP_H: f32 = 352.0;
+const SETUP_PAD_X: i8 = 18;
+const SETUP_PAD_Y: i8 = 14;
 /// 小屏自适应时的最小窗口宽度（再窄三张范围卡会放不下说明文字）。
-const SETUP_MIN_W: f32 = 760.0;
+const SETUP_MIN_W: f32 = 740.0;
 const SETUP_MARGIN: f32 = 16.0;
-const SCOPE_CARD_H: f32 = 88.0;
-const SCOPE_CARD_GAP: f32 = 12.0;
-const PRESET_H: f32 = 68.0;
-const PRESET_GAP: f32 = 8.0;
+const SCOPE_CARD_H: f32 = 78.0;
+const SCOPE_CARD_GAP: f32 = 10.0;
+const PRESET_H: f32 = 64.0;
+const PRESET_GAP: f32 = 7.0;
 const PRESET_MIN_W: f32 = 108.0;
 const PRESET_MAX_W: f32 = 204.0;
 const PRESET_ROW_STEP: f32 = PRESET_H + PRESET_GAP;
@@ -283,7 +283,7 @@ fn compute_setup_layout(ctx: &egui::Context, info: &RecordSetupInfo<'_>, ppp: f3
     let mon_w = (monitor.width as f32 / ppp).max(320.0);
     let mon_h = (monitor.height as f32 / ppp).max(240.0);
 
-    // 宽 900、高 384 为常规尺寸；显示器不够宽时收缩窗口，预设需要换行时向下增高（封顶不超屏）。
+    // 常规窗口收紧到 840×352；显示器不够宽时收缩窗口，预设换行时向下增高（封顶不超屏）。
     let win_w = SETUP_W.min((mon_w - SETUP_MARGIN).max(SETUP_MIN_W));
     let content_w = (win_w - SETUP_PAD_X as f32 * 2.0).max(120.0);
     let presets = presets_for_monitor(info.monitor_size);
@@ -373,7 +373,7 @@ pub fn render_record_setup(
         }
 
         let panel_frame = Frame::NONE
-            .fill(theme::BG_PANEL)
+            .fill(theme::palette().bg_panel)
             .inner_margin(Margin::symmetric(SETUP_PAD_X, SETUP_PAD_Y));
         egui::CentralPanel::default()
             .frame(panel_frame)
@@ -390,19 +390,22 @@ pub fn render_record_setup(
                     ui.painter().rect_filled(
                         badge,
                         CornerRadius::same(12),
-                        blend(theme::BG_PANEL, theme::DANGER, 0.22),
+                        blend(theme::palette().bg_panel, theme::palette().danger, 0.22),
                     );
                     ui.painter().rect_stroke(
                         badge,
                         CornerRadius::same(12),
-                        Stroke::new(1.0, blend(theme::BORDER_SOFT, theme::DANGER, 0.38)),
+                        Stroke::new(
+                            1.0,
+                            blend(theme::palette().border_soft, theme::palette().danger, 0.38),
+                        ),
                         egui::StrokeKind::Inside,
                     );
                     draw_icon(
                         ui.painter(),
-                        Rect::from_center_size(badge.center(), Vec2::splat(22.0)),
+                        Rect::from_center_size(badge.center(), Vec2::splat(theme::ICON_24)),
                         Icon::Record,
-                        theme::DANGER,
+                        theme::palette().danger,
                         2.0,
                     );
                     ui.add_space(12.0);
@@ -412,7 +415,7 @@ pub fn render_record_setup(
                             RichText::new("屏幕录制")
                                 .size(18.0)
                                 .strong()
-                                .color(theme::TEXT),
+                                .color(theme::palette().text),
                         );
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(6.0, 0.0);
@@ -441,25 +444,25 @@ pub fn render_record_setup(
                     });
                 });
 
-                ui.add_space(14.0);
-                hrule(ui, theme::BORDER_SOFT);
-                ui.add_space(14.0);
+                ui.add_space(10.0);
+                hrule(ui, theme::palette().border_soft);
+                ui.add_space(10.0);
 
-                // ── 范围选择：横向三张工具卡（一键开始，无需二次确认） ──
+                // ── 范围选择：横向三张卡片，点击后进入对应范围流程 ──
                 section_header(
                     ui,
                     Icon::Region,
                     "选择录制范围",
-                    "按 1 / 2 / 3 一键开始 · Esc 取消",
+                    "范围确认后倒计时 3 秒 · 快捷键 1 / 2 / 3 · Esc 取消",
                 );
-                ui.add_space(9.0);
+                ui.add_space(7.0);
 
                 let choices: [(&'static str, Icon, &str, &str, RecordScopeChoice, &str); 3] = [
                     (
                         "1",
                         Icon::Region,
                         "自定义区域 / 窗口",
-                        "拖动框选区域，或单击窗口直接录制",
+                        "拖动框选，或单击窗口",
                         RecordScopeChoice::Selection,
                         "进入框选：拖动选择区域，单击窗口直接录制（快捷键 1）",
                     ),
@@ -467,7 +470,7 @@ pub fn render_record_setup(
                         "2",
                         Icon::Monitor,
                         "当前屏幕（全屏）",
-                        "录制光标所在显示器的完整画面",
+                        "录制光标所在显示器",
                         RecordScopeChoice::CurrentMonitor,
                         "录制光标所在显示器全屏（快捷键 2）",
                     ),
@@ -475,7 +478,7 @@ pub fn render_record_setup(
                         "3",
                         Icon::Monitors,
                         "所有显示器",
-                        "拼接全部显示器为一个宽幅画面",
+                        "拼接全部显示器画面",
                         RecordScopeChoice::AllMonitors,
                         "录制全部显示器拼接画面（快捷键 3）",
                     ),
@@ -491,9 +494,9 @@ pub fn render_record_setup(
                     }
                 });
 
-                ui.add_space(16.0);
+                ui.add_space(12.0);
 
-                // ── 常用视频尺寸：按当前显示器过滤，点击即居中录制固定区域 ──
+                // ── 常用视频尺寸：按当前显示器过滤，点击后进入鼠标定位预览 ──
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
@@ -501,7 +504,7 @@ pub fn render_record_setup(
                         ui.painter(),
                         Rect::from_center_size(r.center(), Vec2::splat(14.0)),
                         Icon::Monitor,
-                        theme::DANGER,
+                        theme::palette().accent_hover,
                         1.8,
                     );
                     ui.add_space(6.0);
@@ -509,19 +512,19 @@ pub fn render_record_setup(
                         RichText::new("常用视频尺寸")
                             .size(12.8)
                             .strong()
-                            .color(theme::TEXT),
+                            .color(theme::palette().text),
                     );
                     ui.add_space(8.0);
                     monitor_chip(ui, effective);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
-                            RichText::new("仅显示能完整放下的尺寸 · 点击即居中录制")
+                            RichText::new("移动鼠标定位区域 · 单击确认后倒计时")
                                 .size(10.6)
-                                .color(theme::TEXT_MUTED),
+                                .color(theme::palette().text_muted),
                         );
                     });
                 });
-                ui.add_space(9.0);
+                ui.add_space(7.0);
 
                 if presets.is_empty() {
                     empty_presets_row(ui);
@@ -546,7 +549,7 @@ pub fn render_record_setup(
                     }
                 }
 
-                ui.add_space(14.0);
+                ui.add_space(10.0);
 
                 // ── 底部信息条：保存目录 / 热键 / 输出格式 ──
                 info_bar(ui, info);
@@ -564,14 +567,18 @@ pub fn render_record_setup(
 /// 顶部配置摘要胶囊（格式 / 帧率 / 时长 / 倒计时）。
 fn meta_chip(ui: &mut Ui, text: &str) {
     Frame::NONE
-        .fill(theme::BG_SURFACE)
-        .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
-        .corner_radius(CornerRadius::same(7))
+        .fill(theme::palette().bg_surface)
+        .stroke(Stroke::new(1.0, theme::palette().border_soft))
+        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
         .inner_margin(Margin::symmetric(8, 3))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             ui.spacing_mut().interact_size.y = 14.0;
-            ui.label(RichText::new(text).size(10.6).color(theme::TEXT_DIM));
+            ui.label(
+                RichText::new(text)
+                    .size(10.6)
+                    .color(theme::palette().text_dim),
+            );
         });
 }
 
@@ -584,7 +591,7 @@ fn section_header(ui: &mut Ui, icon: Icon, title: &str, hint: &str) {
             ui.painter(),
             Rect::from_center_size(r.center(), Vec2::splat(14.0)),
             icon,
-            theme::DANGER,
+            theme::palette().accent_hover,
             1.8,
         );
         ui.add_space(6.0);
@@ -592,33 +599,42 @@ fn section_header(ui: &mut Ui, icon: Icon, title: &str, hint: &str) {
             RichText::new(title)
                 .size(12.8)
                 .strong()
-                .color(theme::TEXT),
+                .color(theme::palette().text),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(hint).size(10.8).color(theme::TEXT_MUTED));
+            ui.label(
+                RichText::new(hint)
+                    .size(10.8)
+                    .color(theme::palette().text_muted),
+            );
         });
     });
 }
 
 fn local_badge(ui: &mut Ui) {
     Frame::NONE
-        .fill(theme::BG_SURFACE)
-        .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
-        .corner_radius(CornerRadius::same(11))
+        .fill(theme::palette().bg_surface)
+        .stroke(Stroke::new(1.0, theme::palette().border_soft))
+        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
         .inner_margin(Margin::symmetric(10, 5))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
-                ui.painter().circle_filled(r.center(), 3.0, theme::SUCCESS);
+                ui.painter()
+                    .circle_filled(r.center(), 3.0, theme::palette().success);
                 ui.add_space(5.0);
-                ui.label(RichText::new("本地录制").size(10.6).color(theme::TEXT_DIM));
+                ui.label(
+                    RichText::new("本地录制")
+                        .size(10.6)
+                        .color(theme::palette().text_dim),
+                );
             });
         });
 }
 
-/// 范围工具卡：图标 + 标题 + 快捷键徽标 + 整行说明；返回 true 表示被点击。
+/// 范围工具卡：图标 + 标题 + 快捷键徽标 + 说明与开始提示；返回 true 表示被点击。
 fn scope_tool_card(
     ui: &mut Ui,
     width: f32,
@@ -636,15 +652,19 @@ fn scope_tool_card(
     let focused = resp.has_focus();
     // 悬停动画：背景、描边与图标颜色平滑过渡
     let t = ui.ctx().animate_bool(id.with("hover_anim"), hovered);
-    let cr = CornerRadius::same(14);
+    let cr = CornerRadius::same(theme::RADIUS_CARD);
 
     {
         let p = ui.painter();
-        let base_fill = blend(theme::BG_SURFACE, theme::BG_SURFACE_HOVER, t);
+        let base_fill = blend(
+            theme::palette().bg_surface,
+            theme::palette().bg_surface_hover,
+            t,
+        );
         let fill = if pressed {
-            theme::BG_PRESSED
+            theme::palette().bg_pressed
         } else if focused {
-            blend(base_fill, theme::ACCENT, 0.10)
+            blend(base_fill, theme::palette().accent, 0.10)
         } else {
             base_fill
         };
@@ -655,9 +675,13 @@ fn scope_tool_card(
             Stroke::new(
                 if hovered { 1.4 } else { 1.0 },
                 if focused {
-                    theme::ACCENT_HOVER
+                    theme::palette().accent_focus
                 } else {
-                    blend(theme::BORDER_SOFT, blend(theme::BORDER, theme::DANGER, 0.55), t)
+                    blend(
+                        theme::palette().border_soft,
+                        blend(theme::palette().border, theme::palette().accent, 0.55),
+                        t,
+                    )
                 },
             ),
             egui::StrokeKind::Inside,
@@ -665,47 +689,55 @@ fn scope_tool_card(
 
         // 图标徽标
         let badge = Rect::from_min_size(
-            Pos2::new(rect.min.x + 14.0, rect.min.y + 14.0),
+            Pos2::new(rect.min.x + 12.0, rect.min.y + 10.0),
             Vec2::splat(36.0),
         );
         p.rect_filled(
             badge,
-            CornerRadius::same(11),
-            blend(fill, theme::DANGER, 0.14 + 0.12 * t),
+            CornerRadius::same(theme::RADIUS_CONTROL),
+            blend(fill, theme::palette().accent, 0.14 + 0.12 * t),
         );
         draw_icon(
             p,
             Rect::from_center_size(badge.center(), Vec2::splat(20.0)),
             icon,
-            blend(theme::DANGER, Color32::from_rgb(252, 165, 165), t),
+            blend(theme::palette().accent, theme::palette().accent_hover, t),
             1.9,
         );
 
         // 标题
         p.text(
-            Pos2::new(rect.min.x + 62.0, rect.min.y + 30.0),
+            Pos2::new(rect.min.x + 58.0, rect.min.y + 27.0),
             Align2::LEFT_CENTER,
             title,
             FontId::proportional(13.8),
-            theme::TEXT,
+            theme::palette().text,
         );
 
         // 右上角快捷键徽标
         let kb = Rect::from_min_size(
-            Pos2::new(rect.max.x - 14.0 - 26.0, rect.min.y + 14.0),
+            Pos2::new(rect.max.x - 12.0 - 26.0, rect.min.y + 10.0),
             Vec2::new(26.0, 22.0),
         );
         p.rect_filled(
             kb,
-            CornerRadius::same(7),
-            blend(theme::BG_INSET, with_alpha(theme::DANGER, 40), t),
+            CornerRadius::same(theme::RADIUS_CONTROL),
+            blend(
+                theme::palette().bg_inset,
+                with_alpha(theme::palette().accent, 40),
+                t,
+            ),
         );
         p.rect_stroke(
             kb,
-            CornerRadius::same(7),
+            CornerRadius::same(theme::RADIUS_CONTROL),
             Stroke::new(
                 1.0,
-                blend(theme::BORDER_SOFT, blend(theme::BORDER, theme::DANGER, 0.45), t),
+                blend(
+                    theme::palette().border_soft,
+                    blend(theme::palette().border, theme::palette().accent, 0.45),
+                    t,
+                ),
             ),
             egui::StrokeKind::Inside,
         );
@@ -714,32 +746,40 @@ fn scope_tool_card(
             Align2::CENTER_CENTER,
             key,
             FontId::proportional(11.0),
-            blend(theme::TEXT_DIM, theme::TEXT, t),
+            blend(theme::palette().text_dim, theme::palette().text, t),
         );
 
         // 说明（位于图标行下方，整行宽度）
         p.text(
-            Pos2::new(rect.min.x + 62.0, rect.min.y + 50.0),
+            Pos2::new(rect.min.x + 58.0, rect.min.y + 44.0),
             Align2::LEFT_TOP,
             desc,
             FontId::proportional(11.2),
-            blend(theme::TEXT_DIM, theme::TEXT, 0.25 * t),
+            blend(theme::palette().text_dim, theme::palette().text, 0.25 * t),
         );
 
-        // 右下角开始提示（悬停时显现）
-        if t > 0.01 {
-            let pr = Rect::from_center_size(
-                Pos2::new(rect.max.x - 22.0, rect.max.y - 20.0),
-                Vec2::splat(13.0),
-            );
-            draw_icon(
-                p,
-                pr,
-                Icon::Play,
-                with_alpha(theme::DANGER, (t * 230.0) as u8),
-                1.6,
-            );
-        }
+        // 右下角播放标识常驻提示可点击；悬停时加深底色与强调色。
+        let action_center = Pos2::new(rect.max.x - 20.0, rect.max.y - 17.0);
+        p.circle_filled(
+            action_center,
+            10.0,
+            blend(
+                theme::palette().bg_inset,
+                with_alpha(theme::palette().accent, 72),
+                t,
+            ),
+        );
+        draw_icon(
+            p,
+            Rect::from_center_size(action_center, Vec2::splat(12.0)),
+            Icon::Play,
+            blend(
+                theme::palette().text_muted,
+                theme::palette().accent_hover,
+                t,
+            ),
+            1.6,
+        );
     }
 
     resp.on_hover_cursor(CursorIcon::PointingHand)
@@ -750,9 +790,9 @@ fn scope_tool_card(
 /// 当前显示器尺寸小标签（说明预设过滤基准）。
 fn monitor_chip(ui: &mut Ui, monitor: (u32, u32)) {
     Frame::NONE
-        .fill(theme::BG_SURFACE)
-        .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
-        .corner_radius(CornerRadius::same(7))
+        .fill(theme::palette().bg_surface)
+        .stroke(Stroke::new(1.0, theme::palette().border_soft))
+        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
         .inner_margin(Margin::symmetric(7, 3))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -764,14 +804,14 @@ fn monitor_chip(ui: &mut Ui, monitor: (u32, u32)) {
                     ui.painter(),
                     Rect::from_center_size(r.center(), Vec2::splat(10.0)),
                     Icon::Monitor,
-                    theme::TEXT_MUTED,
+                    theme::palette().text_muted,
                     1.4,
                 );
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(format!("当前显示器 {}×{}", monitor.0, monitor.1))
                         .size(10.2)
-                        .color(theme::TEXT_MUTED),
+                        .color(theme::palette().text_muted),
                 );
             });
         });
@@ -786,16 +826,20 @@ fn preset_tile(ui: &mut Ui, width: f32, preset: VideoPreset) -> bool {
     let pressed = resp.is_pointer_button_down_on();
     let focused = resp.has_focus();
     let t = ui.ctx().animate_bool(id.with("hover_anim"), hovered);
-    let cr = CornerRadius::same(12);
+    let cr = CornerRadius::same(theme::RADIUS_CARD);
 
     {
         let p = ui.painter();
         let fill = if pressed {
-            theme::BG_PRESSED
+            theme::palette().bg_pressed
         } else if focused {
-            blend(theme::BG_INSET, theme::ACCENT, 0.18)
+            blend(theme::palette().bg_inset, theme::palette().accent, 0.18)
         } else {
-            blend(theme::BG_INSET, blend(theme::BG_SURFACE, theme::ACCENT, 0.16), t)
+            blend(
+                theme::palette().bg_inset,
+                blend(theme::palette().bg_surface, theme::palette().accent, 0.16),
+                t,
+            )
         };
         p.rect_filled(rect, cr, fill);
         p.rect_stroke(
@@ -804,9 +848,13 @@ fn preset_tile(ui: &mut Ui, width: f32, preset: VideoPreset) -> bool {
             Stroke::new(
                 if hovered { 1.4 } else { 1.0 },
                 if focused {
-                    theme::ACCENT_HOVER
+                    theme::palette().accent_focus
                 } else {
-                    blend(theme::BORDER_SOFT, theme::ACCENT_BORDER, t)
+                    blend(
+                        theme::palette().border_soft,
+                        theme::palette().accent_border,
+                        t,
+                    )
                 },
             ),
             egui::StrokeKind::Inside,
@@ -826,12 +874,23 @@ fn preset_tile(ui: &mut Ui, width: f32, preset: VideoPreset) -> bool {
             Vec2::new(gw, gh),
         );
         if t > 0.01 {
-            p.rect_filled(glyph, CornerRadius::same(2), with_alpha(theme::ACCENT, (t * 46.0) as u8));
+            p.rect_filled(
+                glyph,
+                CornerRadius::same(2),
+                with_alpha(theme::palette().accent, (t * 46.0) as u8),
+            );
         }
         p.rect_stroke(
             glyph,
             CornerRadius::same(2),
-            Stroke::new(1.6, blend(theme::TEXT_MUTED, theme::ACCENT_HOVER, t)),
+            Stroke::new(
+                1.6,
+                blend(
+                    theme::palette().text_muted,
+                    theme::palette().accent_hover,
+                    t,
+                ),
+            ),
             egui::StrokeKind::Inside,
         );
 
@@ -840,19 +899,19 @@ fn preset_tile(ui: &mut Ui, width: f32, preset: VideoPreset) -> bool {
             Align2::CENTER_CENTER,
             format!("{}×{}", preset.width, preset.height),
             FontId::proportional(12.6),
-            blend(theme::TEXT, theme::ACCENT_HOVER, t),
+            blend(theme::palette().text, theme::palette().accent_hover, t),
         );
         p.text(
             Pos2::new(rect.center().x, rect.min.y + 56.0),
             Align2::CENTER_CENTER,
             format!("{} · {}", preset.ratio, preset.tag),
             FontId::proportional(10.2),
-            blend(theme::TEXT_MUTED, theme::TEXT_DIM, t),
+            blend(theme::palette().text_muted, theme::palette().text_dim, t),
         );
     }
 
     let tooltip = format!(
-        "点击居中录制 {}×{}（{} · {}）；不进入框选，直接开始倒计时",
+        "移动鼠标定位并单击确认 {}×{}（{} · {}），随后开始倒计时",
         preset.width, preset.height, preset.ratio, preset.tag
     );
     resp.on_hover_cursor(CursorIcon::PointingHand)
@@ -865,33 +924,37 @@ fn empty_presets_row(ui: &mut Ui) {
     let (rect, _) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), PRESET_H), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(12), theme::BG_INSET);
+    p.rect_filled(
+        rect,
+        CornerRadius::same(theme::RADIUS_CARD),
+        theme::palette().bg_inset,
+    );
     p.rect_stroke(
         rect,
-        CornerRadius::same(12),
-        Stroke::new(1.0, theme::BORDER_SOFT),
+        CornerRadius::same(theme::RADIUS_CARD),
+        Stroke::new(1.0, theme::palette().border_soft),
         egui::StrokeKind::Inside,
     );
     let icon_rect = Rect::from_center_size(
         Pos2::new(rect.min.x + 24.0, rect.center().y),
         Vec2::splat(14.0),
     );
-    draw_icon(p, icon_rect, Icon::Info, theme::TEXT_MUTED, 1.5);
+    draw_icon(p, icon_rect, Icon::Info, theme::palette().text_muted, 1.5);
     p.text(
         Pos2::new(rect.min.x + 40.0, rect.center().y),
         Align2::LEFT_CENTER,
         "当前显示器尺寸较小，暂无可完整放下的常用尺寸；请使用上方范围入口开始录制",
         FontId::proportional(11.2),
-        theme::TEXT_DIM,
+        theme::palette().text_dim,
     );
 }
 
 /// 底部信息条：保存目录（截断 + tooltip）｜热键提示｜输出格式与自动入库。
 fn info_bar(ui: &mut Ui, info: &RecordSetupInfo<'_>) {
     Frame::NONE
-        .fill(theme::BG_SURFACE)
-        .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
-        .corner_radius(CornerRadius::same(12))
+        .fill(theme::palette().bg_surface)
+        .stroke(Stroke::new(1.0, theme::palette().border_soft))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
         .inner_margin(Margin::symmetric(14, 9))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -905,7 +968,11 @@ fn info_bar(ui: &mut Ui, info: &RecordSetupInfo<'_>) {
             } else {
                 full.clone()
             };
-            let path_color = if empty { theme::WARNING } else { theme::TEXT };
+            let path_color = if empty {
+                theme::palette().warning
+            } else {
+                theme::palette().text
+            };
 
             let hotkey = info.hotkey.trim();
             let hot_text = if hotkey.is_empty() {
@@ -926,7 +993,7 @@ fn info_bar(ui: &mut Ui, info: &RecordSetupInfo<'_>) {
                 .layout_no_wrap(
                     "保存到".to_owned(),
                     FontId::proportional(10.8),
-                    theme::TEXT_DIM,
+                    theme::palette().text_dim,
                 )
                 .size()
                 .x;
@@ -935,7 +1002,7 @@ fn info_bar(ui: &mut Ui, info: &RecordSetupInfo<'_>) {
                 .layout_no_wrap(
                     hot_text.clone(),
                     FontId::proportional(10.8),
-                    theme::TEXT_DIM,
+                    theme::palette().text_dim,
                 )
                 .size()
                 .x;
@@ -944,7 +1011,7 @@ fn info_bar(ui: &mut Ui, info: &RecordSetupInfo<'_>) {
                 .layout_no_wrap(
                     out_text.clone(),
                     FontId::proportional(10.4),
-                    theme::TEXT_MUTED,
+                    theme::palette().text_muted,
                 )
                 .size()
                 .x;
@@ -960,11 +1027,15 @@ fn info_bar(ui: &mut Ui, info: &RecordSetupInfo<'_>) {
                     ui.painter(),
                     Rect::from_center_size(r.center(), Vec2::splat(13.0)),
                     Icon::Folder,
-                    theme::ACCENT_HOVER,
+                    theme::palette().accent_hover,
                     1.6,
                 );
                 ui.add_space(6.0);
-                ui.label(RichText::new("保存到").size(10.8).color(theme::TEXT_DIM));
+                ui.label(
+                    RichText::new("保存到")
+                        .size(10.8)
+                        .color(theme::palette().text_dim),
+                );
                 ui.add_space(6.0);
 
                 let path_resp = ui
@@ -992,7 +1063,7 @@ fn info_bar(ui: &mut Ui, info: &RecordSetupInfo<'_>) {
                 ui.add_space(12.0);
                 let (vr, _) = ui.allocate_exact_size(Vec2::new(1.0, 14.0), Sense::hover());
                 ui.painter()
-                    .rect_filled(vr, CornerRadius::same(0), theme::BORDER_SOFT);
+                    .rect_filled(vr, CornerRadius::same(0), theme::palette().border_soft);
                 ui.add_space(12.0);
 
                 let (kr, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
@@ -1000,12 +1071,16 @@ fn info_bar(ui: &mut Ui, info: &RecordSetupInfo<'_>) {
                     ui.painter(),
                     Rect::from_center_size(kr.center(), Vec2::splat(13.0)),
                     Icon::Keyboard,
-                    theme::ACCENT_HOVER,
+                    theme::palette().accent_hover,
                     1.6,
                 );
                 ui.add_space(6.0);
                 let _ = ui
-                    .label(RichText::new(hot_text).size(10.8).color(theme::TEXT_DIM))
+                    .label(
+                        RichText::new(hot_text)
+                            .size(10.8)
+                            .color(theme::palette().text_dim),
+                    )
                     .on_hover_text(if hotkey.is_empty() {
                         "可在「快捷键」页设置屏幕录制热键，或从托盘/悬浮条启动录制"
                     } else {
@@ -1013,7 +1088,11 @@ fn info_bar(ui: &mut Ui, info: &RecordSetupInfo<'_>) {
                     });
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(out_text).size(10.4).color(theme::TEXT_MUTED));
+                    ui.label(
+                        RichText::new(out_text)
+                            .size(10.4)
+                            .color(theme::palette().text_muted),
+                    );
                 });
             });
         });
@@ -1028,8 +1107,8 @@ pub fn render_record_countdown(
     secs_left: f32,
     region: Option<RecordRegion>,
 ) -> bool {
-    let win_w = 320.0_f32;
-    let win_h = 172.0_f32;
+    let win_w = 392.0_f32;
+    let win_h = 184.0_f32;
     let pos = region
         .and_then(monitor_for_region)
         .map(|m| {
@@ -1047,7 +1126,7 @@ pub fn render_record_countdown(
 
     let vp_id = ViewportId::from_hash_of("flashcap_record_countdown");
     let builder = ViewportBuilder::default()
-        .with_title("FlashCap 录制倒计时")
+        .with_title("FlashCap 录制准备")
         .with_inner_size([win_w, win_h])
         .with_resizable(false)
         .with_decorations(false)
@@ -1074,90 +1153,143 @@ pub fn render_record_countdown(
             return;
         }
 
-        let frame = theme::overlay_frame(248, theme::DANGER)
-            .corner_radius(CornerRadius::same(14))
-            .inner_margin(Margin::same(0));
+        let frame = theme::overlay_frame(
+            250,
+            blend(theme::palette().border, theme::palette().danger, 0.42),
+        )
+        .corner_radius(CornerRadius::same(theme::RADIUS_PANEL))
+        .inner_margin(Margin::symmetric(16, 13));
         egui::CentralPanel::default()
             .frame(frame)
             .show(vp_ui, |ui| {
-                let rect = ui.max_rect();
-                let center = rect.center();
-                let p = ui.painter().clone();
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
 
-                // 顶部提示：红色状态点 + 文案
-                let top_text = "即将开始录制";
-                let top_galley = p.layout_no_wrap(
-                    top_text.to_owned(),
-                    FontId::proportional(12.5),
-                    theme::TEXT_DIM,
-                );
-                let dot_r = 3.4_f32;
-                let dot_gap = 7.0_f32;
-                let top_total = dot_r * 2.0 + dot_gap + top_galley.size().x;
-                let top_x = center.x - top_total * 0.5;
-                let top_y = rect.min.y + 17.0;
-                p.circle_filled(
-                    Pos2::new(top_x + dot_r, top_y + top_galley.size().y * 0.5),
-                    dot_r,
-                    theme::DANGER,
-                );
-                p.galley(
-                    Pos2::new(top_x + dot_r * 2.0 + dot_gap, top_y),
-                    top_galley,
-                    theme::TEXT_DIM,
-                );
+                // 倒计时圆环作为视觉焦点，右侧同步给出状态、剩余时间和进度。
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    let (ring_rect, _) = ui.allocate_exact_size(Vec2::splat(82.0), Sense::hover());
+                    let remaining = (secs / 3.0).clamp(0.0, 1.0);
+                    draw_countdown_ring(ui.painter(), ring_rect.center(), remaining, secs);
 
-                // 大号剩余秒数 + 说明
-                let n = secs.ceil().clamp(1.0, 99.0) as i32;
-                let num_galley =
-                    p.layout_no_wrap(n.to_string(), FontId::proportional(36.0), theme::TEXT);
-                let unit_galley = p.layout_no_wrap(
-                    "秒后开始录制".to_owned(),
-                    FontId::proportional(13.5),
-                    theme::TEXT_DIM,
-                );
-                let gap = 8.0_f32;
-                let total_w = num_galley.size().x + gap + unit_galley.size().x;
-                let x0 = center.x - total_w * 0.5;
-                let num_y = rect.min.y + 52.0;
-                let num_h = num_galley.size().y;
-                p.galley(Pos2::new(x0, num_y), num_galley.clone(), theme::TEXT);
-                let unit_y = num_y + num_h - unit_galley.size().y - 6.0;
-                p.galley(
-                    Pos2::new(x0 + num_galley.size().x + gap, unit_y),
-                    unit_galley,
-                    theme::TEXT_DIM,
-                );
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                            ui.painter()
+                                .circle_filled(dot.center(), 3.2, theme::palette().danger);
+                            ui.label(
+                                RichText::new("准备录制")
+                                    .size(10.8)
+                                    .strong()
+                                    .color(theme::palette().danger),
+                            );
+                        });
+                        ui.label(
+                            RichText::new("即将开始录制")
+                                .size(16.0)
+                                .strong()
+                                .color(theme::palette().text),
+                        );
+                        let seconds_label =
+                            format!("{} 秒后开始 · 按 Esc 可取消", secs.ceil() as u32);
+                        ui.label(
+                            RichText::new(seconds_label)
+                                .size(11.2)
+                                .color(theme::palette().text_dim),
+                        );
+                        ui.add_space(5.0);
 
-                // 倒计时进度条（剩余比例，静态绘制，不额外请求重绘）
-                let bar_w = 204.0_f32;
-                let bar_h = 4.0_f32;
-                let bar_rect = Rect::from_min_size(
-                    Pos2::new(center.x - bar_w * 0.5, rect.min.y + 112.0),
-                    Vec2::new(bar_w, bar_h),
-                );
-                p.rect_filled(bar_rect, CornerRadius::same(2), theme::BG_INSET);
-                let frac = (secs / 3.0).clamp(0.0, 1.0);
-                if frac > 0.001 {
-                    let fill = Rect::from_min_size(
-                        bar_rect.min,
-                        Vec2::new((bar_w * frac).max(2.0), bar_h),
+                        let bar_w = ui.available_width().max(80.0);
+                        let (bar_rect, _) =
+                            ui.allocate_exact_size(Vec2::new(bar_w, 5.0), Sense::hover());
+                        ui.painter().rect_filled(
+                            bar_rect,
+                            CornerRadius::same(3),
+                            theme::palette().bg_inset,
+                        );
+                        if remaining > 0.0 {
+                            let fill = Rect::from_min_size(
+                                bar_rect.min,
+                                Vec2::new(bar_w * remaining, bar_rect.height()),
+                            );
+                            ui.painter().rect_filled(
+                                fill,
+                                CornerRadius::same(3),
+                                theme::palette().danger,
+                            );
+                        }
+                    });
+                });
+
+                ui.add_space(10.0);
+                hrule(ui, theme::palette().border_soft);
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let (hint_rect, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                    draw_icon(
+                        ui.painter(),
+                        Rect::from_center_size(hint_rect.center(), Vec2::splat(13.0)),
+                        Icon::Info,
+                        theme::palette().text_muted,
+                        1.5,
                     );
-                    p.rect_filled(fill, CornerRadius::same(2), theme::DANGER);
-                }
-
-                // 取消按钮（自定义胶囊样式；Esc 同样可取消）
-                let btn_rect = Rect::from_center_size(
-                    Pos2::new(center.x, rect.min.y + 146.0),
-                    Vec2::new(96.0, 28.0),
-                );
-                if countdown_cancel_button(ui, btn_rect).clicked() {
-                    cancelled = true;
-                }
+                    ui.label(
+                        RichText::new("倒计时期间不会采集画面")
+                            .size(10.5)
+                            .color(theme::palette().text_muted),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let btn_rect = ui.allocate_space(Vec2::new(94.0, 29.0)).1;
+                        if countdown_cancel_button(ui, btn_rect).clicked() {
+                            cancelled = true;
+                        }
+                    });
+                });
             });
     });
 
     cancelled
+}
+
+/// 绘制剩余时间环：完整圆环表示 3 秒，随倒计时推进逐渐收缩。
+fn draw_countdown_ring(painter: &egui::Painter, center: Pos2, remaining: f32, secs: f32) {
+    let radius = 37.0;
+    painter.circle_filled(center, radius + 4.0, theme::palette().bg_inset);
+    painter.circle_stroke(
+        center,
+        radius,
+        Stroke::new(5.0, theme::palette().border_soft),
+    );
+
+    let sweep = std::f32::consts::TAU * remaining.clamp(0.0, 1.0);
+    if sweep > 0.01 {
+        let steps = ((sweep / std::f32::consts::TAU) * 64.0).ceil().max(2.0) as usize;
+        let points = (0..=steps)
+            .map(|index| {
+                let angle = -std::f32::consts::FRAC_PI_2 + sweep * index as f32 / steps as f32;
+                Pos2::new(
+                    center.x + radius * angle.cos(),
+                    center.y + radius * angle.sin(),
+                )
+            })
+            .collect();
+        painter.add(egui::Shape::line(
+            points,
+            Stroke::new(5.0, theme::palette().danger),
+        ));
+    }
+
+    let number = secs.ceil().clamp(1.0, 9.0) as u32;
+    painter.text(
+        center,
+        Align2::CENTER_CENTER,
+        number.to_string(),
+        FontId::proportional(31.0),
+        theme::palette().text,
+    );
 }
 
 fn countdown_cancel_button(ui: &mut Ui, rect: Rect) -> Response {
@@ -1169,11 +1301,11 @@ fn countdown_cancel_button(ui: &mut Ui, rect: Rect) -> Response {
     {
         let p = ui.painter();
         let fill = if pressed {
-            theme::BG_PRESSED
+            theme::palette().bg_pressed
         } else if hovered {
-            theme::BG_HOVER
+            theme::palette().bg_hover
         } else {
-            theme::BG_CARD
+            theme::palette().bg_card
         };
         p.rect_filled(rect, CornerRadius::same(8), fill);
         p.rect_stroke(
@@ -1182,9 +1314,9 @@ fn countdown_cancel_button(ui: &mut Ui, rect: Rect) -> Response {
             Stroke::new(
                 1.0,
                 if hovered {
-                    theme::BORDER
+                    theme::palette().border
                 } else {
-                    theme::BORDER_SOFT
+                    theme::palette().border_soft
                 },
             ),
             egui::StrokeKind::Inside,
@@ -1192,13 +1324,13 @@ fn countdown_cancel_button(ui: &mut Ui, rect: Rect) -> Response {
         if focused {
             p.rect_stroke(
                 rect.shrink(1.0),
-                CornerRadius::same(7),
-                Stroke::new(1.0, theme::ACCENT_BORDER),
+                CornerRadius::same(theme::RADIUS_CONTROL),
+                Stroke::new(2.0, theme::palette().accent_focus),
                 egui::StrokeKind::Inside,
             );
         }
         let font = FontId::proportional(12.5);
-        let galley = p.layout_no_wrap("取消".to_owned(), font, theme::TEXT);
+        let galley = p.layout_no_wrap("取消".to_owned(), font, theme::palette().text);
         let icon_w = 13.0_f32;
         let gap = 5.0_f32;
         let content_w = icon_w + gap + galley.size().x;
@@ -1211,9 +1343,9 @@ fn countdown_cancel_button(ui: &mut Ui, rect: Rect) -> Response {
             ),
             Icon::Close,
             if hovered {
-                theme::TEXT
+                theme::palette().text
             } else {
-                theme::TEXT_DIM
+                theme::palette().text_dim
             },
             1.6,
         );
@@ -1223,7 +1355,7 @@ fn countdown_cancel_button(ui: &mut Ui, rect: Rect) -> Response {
                 rect.center().y - galley.size().y * 0.5,
             ),
             galley,
-            theme::TEXT,
+            theme::palette().text,
         );
     }
     resp.on_hover_cursor(CursorIcon::PointingHand)
@@ -1252,9 +1384,9 @@ pub fn render_record_control_bar(
     let vp_id = ViewportId::from_hash_of("flashcap_record_bar");
     let pos = control_bar_position(ctx, region, BAR_W, BAR_H);
     let state_color = if paused {
-        theme::WARNING
+        theme::palette().warning
     } else {
-        theme::DANGER
+        theme::palette().danger
     };
 
     let builder = ViewportBuilder::default()
@@ -1270,7 +1402,7 @@ pub fn render_record_control_bar(
     let mut action = None;
     ctx.show_viewport_immediate(vp_id, builder, |vp_ui, _class| {
         let frame = theme::overlay_frame(248, state_color)
-            .corner_radius(CornerRadius::same(12))
+            .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
             .inner_margin(Margin::symmetric(12, 6));
         egui::CentralPanel::default()
             .frame(frame)
@@ -1318,18 +1450,22 @@ pub fn render_record_control_bar(
                                     .size(20.0)
                                     .strong()
                                     .monospace()
-                                    .color(theme::TEXT),
+                                    .color(theme::palette().text),
                             )
                             .on_hover_text(format!(
                                 "录制区域 {}×{} px · 已录制 {} 帧",
                                 region.width, region.height, frames
                             ));
-                            ui.label(RichText::new(meta).size(11.0).color(theme::TEXT_DIM))
-                                .on_hover_text(if fmt_label.is_empty() {
-                                    "输出格式未知".to_string()
-                                } else {
-                                    format!("输出格式：{fmt_label}（.{ext}）")
-                                });
+                            ui.label(
+                                RichText::new(meta)
+                                    .size(11.0)
+                                    .color(theme::palette().text_dim),
+                            )
+                            .on_hover_text(if fmt_label.is_empty() {
+                                "输出格式未知".to_string()
+                            } else {
+                                format!("输出格式：{fmt_label}（.{ext}）")
+                            });
                         });
                     });
 
@@ -1526,78 +1662,84 @@ pub fn render_record_border(ctx: &egui::Context, region: RecordRegion, paused: b
             vp_ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
 
-        egui::CentralPanel::default().frame(Frame::NONE).show(vp_ui, |ui| {
-            let rect = ui.max_rect();
-            let p = ui.painter();
-            let color = if paused { theme::WARNING } else { theme::DANGER };
+        egui::CentralPanel::default()
+            .frame(Frame::NONE)
+            .show(vp_ui, |ui| {
+                let rect = ui.max_rect();
+                let p = ui.painter();
+                let color = if paused {
+                    theme::palette().warning
+                } else {
+                    theme::palette().danger
+                };
 
-            // 主边框略微内缩，避免描边被视口边缘裁掉。
-            let frame = rect.shrink(2.0);
-            p.rect_stroke(
-                frame,
-                CornerRadius::same(3),
-                Stroke::new(2.0, with_alpha(color, 225)),
-                egui::StrokeKind::Inside,
-            );
-
-            // 四角加粗角标，强化「录制范围」的视觉识别。
-            let arm = 22.0_f32;
-            for (corner, sx, sy) in [
-                (frame.left_top(), 1.0, 1.0),
-                (frame.right_top(), -1.0, 1.0),
-                (frame.left_bottom(), 1.0, -1.0),
-                (frame.right_bottom(), -1.0, -1.0),
-            ] {
-                p.line_segment(
-                    [corner, Pos2::new(corner.x + arm * sx, corner.y)],
-                    Stroke::new(3.5, color),
+                // 主边框略微内缩，避免描边被视口边缘裁掉。
+                let frame = rect.shrink(2.0);
+                p.rect_stroke(
+                    frame,
+                    CornerRadius::same(3),
+                    Stroke::new(2.0, with_alpha(color, 225)),
+                    egui::StrokeKind::Inside,
                 );
-                p.line_segment(
-                    [corner, Pos2::new(corner.x, corner.y + arm * sy)],
-                    Stroke::new(3.5, color),
-                );
-            }
 
-            // 左上角状态标签：整个窗口都不进入录制画面，可以放心绘制。
-            let text = if paused { "已暂停" } else { "录制中" };
-            let galley = p.layout_no_wrap(
-                format!("{text} · {}×{}", region.width, region.height),
-                FontId::proportional(11.5),
-                theme::TEXT,
-            );
-            let dot_r = 3.0_f32;
-            let gap = 5.0_f32;
-            let pad = Vec2::new(8.0, 5.0);
-            let content_w = dot_r * 2.0 + gap + galley.size().x;
-            let label_rect = Rect::from_min_size(
-                Pos2::new(frame.min.x + 8.0, frame.min.y + 8.0),
-                Vec2::new(content_w + pad.x * 2.0, galley.size().y + pad.y * 2.0),
-            );
-            p.rect_filled(
-                label_rect,
-                CornerRadius::same(6),
-                Color32::from_black_alpha(200),
-            );
-            p.rect_stroke(
-                label_rect,
-                CornerRadius::same(6),
-                Stroke::new(1.0, with_alpha(color, 130)),
-                egui::StrokeKind::Inside,
-            );
-            p.circle_filled(
-                Pos2::new(label_rect.min.x + pad.x + dot_r, label_rect.center().y),
-                dot_r,
-                color,
-            );
-            p.galley(
-                Pos2::new(
-                    label_rect.min.x + pad.x + dot_r * 2.0 + gap,
-                    label_rect.min.y + pad.y,
-                ),
-                galley,
-                theme::TEXT,
-            );
-        });
+                // 四角加粗角标，强化「录制范围」的视觉识别。
+                let arm = 22.0_f32;
+                for (corner, sx, sy) in [
+                    (frame.left_top(), 1.0, 1.0),
+                    (frame.right_top(), -1.0, 1.0),
+                    (frame.left_bottom(), 1.0, -1.0),
+                    (frame.right_bottom(), -1.0, -1.0),
+                ] {
+                    p.line_segment(
+                        [corner, Pos2::new(corner.x + arm * sx, corner.y)],
+                        Stroke::new(3.5, color),
+                    );
+                    p.line_segment(
+                        [corner, Pos2::new(corner.x, corner.y + arm * sy)],
+                        Stroke::new(3.5, color),
+                    );
+                }
+
+                // 左上角状态标签：整个窗口都不进入录制画面，可以放心绘制。
+                let text = if paused { "已暂停" } else { "录制中" };
+                let galley = p.layout_no_wrap(
+                    format!("{text} · {}×{}", region.width, region.height),
+                    FontId::proportional(11.5),
+                    theme::palette().text,
+                );
+                let dot_r = 3.0_f32;
+                let gap = 5.0_f32;
+                let pad = Vec2::new(8.0, 5.0);
+                let content_w = dot_r * 2.0 + gap + galley.size().x;
+                let label_rect = Rect::from_min_size(
+                    Pos2::new(frame.min.x + 8.0, frame.min.y + 8.0),
+                    Vec2::new(content_w + pad.x * 2.0, galley.size().y + pad.y * 2.0),
+                );
+                p.rect_filled(
+                    label_rect,
+                    CornerRadius::same(6),
+                    Color32::from_black_alpha(200),
+                );
+                p.rect_stroke(
+                    label_rect,
+                    CornerRadius::same(6),
+                    Stroke::new(1.0, with_alpha(color, 130)),
+                    egui::StrokeKind::Inside,
+                );
+                p.circle_filled(
+                    Pos2::new(label_rect.min.x + pad.x + dot_r, label_rect.center().y),
+                    dot_r,
+                    color,
+                );
+                p.galley(
+                    Pos2::new(
+                        label_rect.min.x + pad.x + dot_r * 2.0 + gap,
+                        label_rect.min.y + pad.y,
+                    ),
+                    galley,
+                    theme::palette().text,
+                );
+            });
     });
 }
 
@@ -1687,9 +1829,9 @@ mod tests {
 
     #[test]
     fn setup_base_size_matches_design() {
-        // 设计目标：约 880×360–400，小屏最小宽度 760。
-        assert!((860.0..=920.0).contains(&SETUP_W));
-        assert!((340.0..=400.0).contains(&SETUP_H));
+        // 设计目标：约 840×350，小屏最小宽度 740。
+        assert!((800.0..=860.0).contains(&SETUP_W));
+        assert!((330.0..=370.0).contains(&SETUP_H));
         assert!(SETUP_MIN_W >= 700.0 && SETUP_MIN_W <= SETUP_W);
     }
 }

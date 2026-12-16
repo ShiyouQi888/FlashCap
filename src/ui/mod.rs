@@ -1,3 +1,4 @@
+pub mod brand;
 pub mod capture_overlay;
 pub mod files_page;
 pub mod floating_dock;

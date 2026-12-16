@@ -38,6 +38,7 @@ fn main() -> eframe::Result<()> {
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("FlashCap")
+        .with_icon(crate::ui::brand::app_icon_data())
         .with_inner_size(initial_size)
         .with_decorations(false)
         .with_transparent(true)

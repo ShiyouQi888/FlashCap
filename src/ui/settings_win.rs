@@ -4,7 +4,7 @@
 //! 交互：除快捷键外，修改即时写入配置；快捷键使用草稿，点击「应用并重新注册」后生效。
 
 use crate::core::config::{
-    AppConfig, HotkeyConfig, ImageFormatConfig, WatermarkPosition,
+    AppConfig, HotkeyConfig, ImageFormatConfig, ThemeMode, WatermarkPosition,
 };
 use crate::core::history::HistoryStore;
 use crate::core::ocr::available_ocr_languages;
@@ -12,9 +12,7 @@ use crate::core::recordings::RecordingStore;
 use crate::core::state::AppCommand;
 use crate::platform::windows_util::is_current_process_elevated;
 use crate::ui::files_page::{FilesUiState, render_files_page};
-use crate::ui::icons::{
-    Icon, draw_icon, icon_button, icon_text_button, icon_text_button_sized,
-};
+use crate::ui::icons::{Icon, draw_icon, icon_button, icon_text_button, icon_text_button_sized};
 use crate::ui::record_page::render_record_page;
 use crate::ui::theme;
 use crate::ui::tray::HotkeySlotStatus;
@@ -23,8 +21,8 @@ use egui::{
     Rect, Response, RichText, ScrollArea, Sense, Stroke, TextEdit, TextStyle, Ui, Vec2,
     ViewportBuilder, ViewportCommand, ViewportId,
 };
-use std::sync::mpsc::Sender;
 use std::sync::OnceLock;
+use std::sync::mpsc::Sender;
 
 // ───────────────────────── 信息架构 ─────────────────────────
 
@@ -44,10 +42,22 @@ enum Tab {
 
 impl Tab {
     /// 侧边栏分组：按「截图 → 输出 → 数据与系统」的工作流组织，避免 9 个入口平铺。
-    const GROUPS: [(&'static str, &'static [Tab]); 3] = [
-        ("截图与录制", &[Tab::Hotkeys, Tab::Capture, Tab::Record]),
-        ("输出与识别", &[Tab::Save, Tab::Watermark, Tab::Ocr]),
-        ("数据与系统", &[Tab::Archive, Tab::Files, Tab::System]),
+    const GROUPS: [(&'static str, Icon, &'static [Tab]); 3] = [
+        (
+            "截图与录制",
+            Icon::Capture,
+            &[Tab::Hotkeys, Tab::Capture, Tab::Record],
+        ),
+        (
+            "输出与识别",
+            Icon::Save,
+            &[Tab::Save, Tab::Watermark, Tab::Ocr],
+        ),
+        (
+            "数据与系统",
+            Icon::Sliders,
+            &[Tab::Archive, Tab::Files, Tab::System],
+        ),
     ];
 
     fn group(self) -> &'static str {
@@ -111,7 +121,7 @@ impl Tab {
             Tab::Ocr => "本地离线文字识别引擎的默认语言",
             Tab::Archive => "截图历史的自动保存与清理策略",
             Tab::Files => "查看、播放与整理截图和录屏文件",
-            Tab::System => "悬浮小窗口外观、启动与权限、开机自启与版本信息",
+            Tab::System => "浅色/深色外观、悬浮小窗口、启动权限与版本信息",
         }
     }
 }
@@ -221,15 +231,24 @@ impl SettingsUiState {
 
 // ───────────────────────── 尺寸与颜色 ─────────────────────────
 
-const SIDEBAR_W: f32 = 208.0;
+const SIDEBAR_W: f32 = 188.0;
 /// 折叠后的侧边栏宽度：仅保留一列居中图标。
-const SIDEBAR_W_COLLAPSED: f32 = 64.0;
-const HEADER_PAD_X: i8 = 22;
-const CONTENT_PAD_LEFT: i8 = 26;
-const CONTENT_PAD_RIGHT: i8 = 22;
-const LABEL_W: f32 = 172.0;
-const ROW_GAP: f32 = 20.0;
-const CARD_RADIUS: u8 = 12;
+const SIDEBAR_W_COLLAPSED: f32 = 56.0;
+const SIDEBAR_ICON_CENTER_X: f32 = 25.0;
+const SIDEBAR_TEXT_X: f32 = 44.0;
+const HEADER_PAD_X: i8 = 24;
+const CONTENT_PAD_LEFT: i8 = 24;
+const CONTENT_PAD_RIGHT: i8 = 24;
+const LABEL_W: f32 = 160.0;
+const ROW_GAP: f32 = theme::SPACE_16;
+const CARD_RADIUS: u8 = theme::RADIUS_CARD;
+const HOTKEY_LABEL_W: f32 = 140.0;
+const HOTKEY_INPUT_W: f32 = 172.0;
+const HOTKEY_STATUS_W: f32 = 96.0;
+const HOTKEY_COLUMN_GAP: f32 = 10.0;
+const HOTKEY_ROW_H: f32 = 32.0;
+const HOTKEY_ROW_W: f32 =
+    HOTKEY_LABEL_W + HOTKEY_INPUT_W + HOTKEY_STATUS_W + HOTKEY_COLUMN_GAP * 2.0;
 const HOTKEY_LABELS: [&str; 5] = [
     "截图（区域 / 窗口）",
     "全屏截图",
@@ -282,7 +301,9 @@ pub fn render_settings_window(
             state.focus_requested = false;
         }
 
-        let panel_frame = Frame::NONE.fill(theme::BG_PANEL).inner_margin(Margin::same(0));
+        let panel_frame = Frame::NONE
+            .fill(theme::palette().bg_panel)
+            .inner_margin(Margin::same(0));
         egui::CentralPanel::default()
             .frame(panel_frame)
             .show(vp_ui, |ui| {
@@ -295,7 +316,7 @@ pub fn render_settings_window(
                     config.ui.settings_sidebar_collapsed = state.sidebar_collapsed;
                     changed = true;
                 }
-                hrule(ui, theme::BORDER_SOFT);
+                hrule(ui, theme::palette().border_soft);
 
                 let body_h = ui.available_height();
                 ui.horizontal_top(|ui| {
@@ -332,20 +353,23 @@ pub fn render_settings_window(
 fn header(ui: &mut Ui, state: &mut SettingsUiState) {
     let full_w = ui.available_width();
     Frame::NONE
-        .fill(theme::BG_PANEL)
+        .fill(theme::palette().bg_panel)
         .inner_margin(Margin::symmetric(HEADER_PAD_X, 11))
         .show(ui, |ui| {
             ui.set_width((full_w - HEADER_PAD_X as f32 * 2.0).max(120.0));
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             ui.horizontal(|ui| {
                 let (badge, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
-                ui.painter()
-                    .rect_filled(badge, CornerRadius::same(10), theme::ACCENT_SOFT);
+                ui.painter().rect_filled(
+                    badge,
+                    CornerRadius::same(theme::RADIUS_CONTROL),
+                    theme::palette().accent_soft,
+                );
                 draw_icon(
                     ui.painter(),
                     Rect::from_center_size(badge.center(), Vec2::splat(21.0)),
                     Icon::Settings,
-                    theme::ACCENT_HOVER,
+                    theme::palette().accent_hover,
                     2.0,
                 );
                 ui.add_space(9.0);
@@ -353,7 +377,7 @@ fn header(ui: &mut Ui, state: &mut SettingsUiState) {
                     RichText::new("设置中心")
                         .size(20.0)
                         .strong()
-                        .color(theme::TEXT),
+                        .color(theme::palette().text),
                 );
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -368,16 +392,18 @@ fn header(ui: &mut Ui, state: &mut SettingsUiState) {
                     }
                     ui.add_space(8.0);
                     if let Some(err) = &state.save_error {
-                        let pill = status_pill(ui, Icon::Warning, "保存失败", theme::WARNING);
+                        let pill =
+                            status_pill(ui, Icon::Warning, "保存失败", theme::palette().warning);
                         let _ = pill.on_hover_text(err.as_str());
                     } else if state.hotkey_dirty {
                         let pill =
-                            status_pill(ui, Icon::Edit, "快捷键待应用", theme::WARNING);
+                            status_pill(ui, Icon::Edit, "快捷键待应用", theme::palette().warning);
                         let _ = pill.on_hover_text(
                             "快捷键修改尚未生效，请回到「快捷键」点击「应用并重新注册」。",
                         );
                     } else {
-                        let pill = status_pill(ui, Icon::Check, "更改即时保存", theme::SUCCESS);
+                        let pill =
+                            status_pill(ui, Icon::Check, "更改即时保存", theme::palette().success);
                         let _ = pill.on_hover_text(
                             "除快捷键外，修改会立即写入配置文件；快捷键需点击「应用并重新注册」。",
                         );
@@ -403,12 +429,12 @@ fn sidebar(
     };
     let pad_x: i8 = if collapsed { 8 } else { 12 };
     let pad_y: i8 = if collapsed { 10 } else { 14 };
-    ui.allocate_ui_with_layout(
+    let sidebar_area = ui.allocate_ui_with_layout(
         Vec2::new(sidebar_w, body_h),
         Layout::top_down(Align::Min),
         |ui| {
             Frame::NONE
-                .fill(theme::BG_SIDEBAR)
+                .fill(theme::palette().bg_sidebar)
                 .inner_margin(Margin::symmetric(pad_x, pad_y))
                 .show(ui, |ui| {
                     ui.set_min_size(Vec2::new(
@@ -424,14 +450,14 @@ fn sidebar(
                         .count();
                     let mut next_active: Option<Tab> = None;
 
-                    for (gi, (group, tabs)) in Tab::GROUPS.iter().enumerate() {
+                    for (gi, (group, group_icon, tabs)) in Tab::GROUPS.iter().enumerate() {
                         if collapsed {
                             // 折叠态不显示分组文字，用细分隔线保持三组信息的节奏。
                             if gi == 0 {
                                 ui.add_space(4.0);
                             } else {
                                 ui.add_space(8.0);
-                                hrule(ui, Color32::from_rgb(35, 38, 49));
+                                hrule(ui, theme::palette().border_soft);
                                 ui.add_space(8.0);
                             }
                         } else {
@@ -440,7 +466,7 @@ fn sidebar(
                             } else {
                                 ui.add_space(14.0);
                             }
-                            nav_group_label(ui, group);
+                            nav_group_label(ui, *group_icon, group);
                             ui.add_space(5.0);
                         }
                         for &tab in *tabs {
@@ -474,37 +500,58 @@ fn sidebar(
                     if remaining > footer_h {
                         ui.add_space(remaining - footer_h);
                     }
-                    hrule(ui, Color32::from_rgb(35, 38, 49));
+                    hrule(ui, theme::palette().border_soft);
                     ui.add_space(9.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::ZERO;
+                        ui.add_space(SIDEBAR_TEXT_X - 12.0);
                         let (dot_rect, _) =
                             ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                        ui.painter()
-                            .circle_filled(dot_rect.center(), 2.5, theme::SUCCESS);
+                        ui.painter().circle_filled(
+                            dot_rect.center(),
+                            2.5,
+                            theme::palette().success,
+                        );
                         ui.add_space(4.0);
                         ui.label(
                             RichText::new("设置仅保存在本机")
                                 .size(10.5)
-                                .color(theme::TEXT_MUTED),
+                                .color(theme::palette().text_muted),
                         );
                     });
                 });
         },
     );
+    let sidebar_rect = sidebar_area.response.rect;
+    ui.painter().line_segment(
+        [
+            Pos2::new(sidebar_rect.right() - 0.5, sidebar_rect.top()),
+            Pos2::new(sidebar_rect.right() - 0.5, sidebar_rect.bottom()),
+        ],
+        Stroke::new(1.0, theme::palette().border_soft),
+    );
 }
 
-fn nav_group_label(ui: &mut Ui, text: &str) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::ZERO;
-        ui.add_space(10.0);
-        ui.label(
-            RichText::new(text)
-                .size(10.5)
-                .strong()
-                .color(theme::TEXT_MUTED),
-        );
-    });
+fn nav_group_label(ui: &mut Ui, icon: Icon, text: &str) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::hover());
+    let p = ui.painter();
+    draw_icon(
+        p,
+        Rect::from_center_size(
+            Pos2::new(rect.min.x + SIDEBAR_ICON_CENTER_X, rect.center().y),
+            Vec2::splat(14.0),
+        ),
+        icon,
+        theme::palette().text_muted,
+        1.6,
+    );
+    p.text(
+        Pos2::new(rect.min.x + SIDEBAR_TEXT_X, rect.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        FontId::proportional(10.5),
+        theme::palette().text_muted,
+    );
 }
 
 fn nav_item(
@@ -521,51 +568,55 @@ fn nav_item(
     let hovered = resp.hovered();
     let pressed = resp.is_pointer_button_down_on();
     let focused = resp.has_focus();
-    let cr = CornerRadius::same(if collapsed { 10 } else { 8 });
+    let cr = CornerRadius::same(if collapsed {
+        theme::RADIUS_CARD
+    } else {
+        theme::RADIUS_CONTROL
+    });
 
     {
         let p = ui.painter();
         if selected {
-            p.rect_filled(rect, cr, theme::ACCENT_SOFT);
+            p.rect_filled(rect, cr, theme::palette().accent_soft);
             if !collapsed {
                 let bar = Rect::from_min_size(
                     Pos2::new(rect.min.x + 2.0, rect.center().y - 9.0),
                     Vec2::new(3.0, 18.0),
                 );
-                p.rect_filled(bar, CornerRadius::same(2), theme::ACCENT);
+                p.rect_filled(bar, CornerRadius::same(2), theme::palette().accent);
             }
         } else if pressed {
-            p.rect_filled(rect, cr, theme::BG_PRESSED);
+            p.rect_filled(rect, cr, theme::palette().bg_pressed);
         } else if hovered {
-            p.rect_filled(rect, cr, theme::BG_HOVER);
+            p.rect_filled(rect, cr, theme::palette().bg_hover);
         }
         if focused {
             p.rect_stroke(
                 rect,
                 cr,
-                Stroke::new(1.0, theme::ACCENT_BORDER),
+                Stroke::new(2.0, theme::palette().accent_focus),
                 egui::StrokeKind::Inside,
             );
         }
 
         let fg = if selected {
-            theme::ACCENT_HOVER
+            theme::palette().accent_hover
         } else if hovered {
-            theme::TEXT
+            theme::palette().text
         } else {
-            theme::TEXT_DIM
+            theme::palette().text_dim
         };
         // 折叠态图标严格位于侧栏中轴；展开态沿用图标 + 文案的左对齐布局。
         let icon_center = if collapsed {
             rect.center()
         } else {
-            Pos2::new(rect.min.x + 25.0, rect.center().y)
+            Pos2::new(rect.min.x + SIDEBAR_ICON_CENTER_X, rect.center().y)
         };
         let icon_rect = Rect::from_center_size(icon_center, Vec2::splat(17.0));
         draw_icon(p, icon_rect, icon, fg, 1.7);
         if !collapsed {
             p.text(
-                Pos2::new(rect.min.x + 44.0, rect.center().y),
+                Pos2::new(rect.min.x + SIDEBAR_TEXT_X, rect.center().y),
                 Align2::LEFT_CENTER,
                 label,
                 FontId::proportional(13.3),
@@ -577,13 +628,13 @@ fn nav_item(
             if collapsed {
                 // 折叠态用右上角小圆点徽标提示快捷键未生效。
                 let center = Pos2::new(rect.max.x - 8.0, rect.min.y + 9.0);
-                p.circle_filled(center, 7.5, theme::WARNING);
+                p.circle_filled(center, 7.5, theme::palette().warning);
                 let text = if n > 9 {
                     "9+".to_string()
                 } else {
                     n.to_string()
                 };
-                let ink = Color32::from_rgb(28, 22, 8);
+                let ink = theme::palette().ink_on_warning;
                 let galley = p.layout_no_wrap(text, FontId::proportional(8.8), ink);
                 p.galley(
                     Pos2::new(
@@ -594,8 +645,11 @@ fn nav_item(
                     ink,
                 );
             } else {
-                let galley =
-                    p.layout_no_wrap(n.to_string(), FontId::proportional(10.0), theme::WARNING);
+                let galley = p.layout_no_wrap(
+                    n.to_string(),
+                    FontId::proportional(10.0),
+                    theme::palette().warning,
+                );
                 let pill_w = galley.size().x + 12.0;
                 let pill_rect = Rect::from_center_size(
                     Pos2::new(rect.max.x - 14.0 - pill_w / 2.0, rect.center().y),
@@ -604,7 +658,7 @@ fn nav_item(
                 p.rect_filled(
                     pill_rect,
                     CornerRadius::same(8),
-                    blend_color(theme::BG_SIDEBAR, theme::WARNING, 0.18),
+                    blend_color(theme::palette().bg_sidebar, theme::palette().warning, 0.18),
                 );
                 p.galley(
                     Pos2::new(
@@ -612,7 +666,7 @@ fn nav_item(
                         pill_rect.center().y - galley.size().y / 2.0,
                     ),
                     galley,
-                    theme::WARNING,
+                    theme::palette().warning,
                 );
             }
         }
@@ -667,7 +721,13 @@ fn content(
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing = Vec2::ZERO;
                         if let Some(err) = &state.save_error {
-                            callout(ui, Icon::Warning, "配置保存失败", err, theme::WARNING);
+                            callout(
+                                ui,
+                                Icon::Warning,
+                                "配置保存失败",
+                                err,
+                                theme::palette().warning,
+                            );
                             ui.add_space(12.0);
                         }
                         section_header(ui, active);
@@ -698,7 +758,13 @@ fn content(
                             ui.spacing_mut().item_spacing = Vec2::ZERO;
 
                             if let Some(err) = &state.save_error {
-                                callout(ui, Icon::Warning, "配置保存失败", err, theme::WARNING);
+                                callout(
+                                    ui,
+                                    Icon::Warning,
+                                    "配置保存失败",
+                                    err,
+                                    theme::palette().warning,
+                                );
                                 ui.add_space(12.0);
                             }
 
@@ -730,13 +796,16 @@ fn section_header(ui: &mut Ui, tab: Tab) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let (badge, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
-        ui.painter()
-            .rect_filled(badge, CornerRadius::same(10), theme::ACCENT_SOFT);
+        ui.painter().rect_filled(
+            badge,
+            CornerRadius::same(theme::RADIUS_CONTROL),
+            theme::palette().accent_soft,
+        );
         draw_icon(
             ui.painter(),
             Rect::from_center_size(badge.center(), Vec2::splat(20.0)),
             tab.icon(),
-            theme::ACCENT_HOVER,
+            theme::palette().accent_hover,
             1.9,
         );
         ui.add_space(8.0);
@@ -746,18 +815,18 @@ fn section_header(ui: &mut Ui, tab: Tab) {
                 RichText::new(tab.group())
                     .size(10.5)
                     .strong()
-                    .color(theme::ACCENT_HOVER),
+                    .color(theme::palette().accent_hover),
             );
             ui.label(
                 RichText::new(tab.title())
                     .size(18.0)
                     .strong()
-                    .color(theme::TEXT),
+                    .color(theme::palette().text),
             );
             ui.label(
                 RichText::new(tab.desc())
                     .size(12.0)
-                    .color(theme::TEXT_DIM),
+                    .color(theme::palette().text_dim),
             );
         });
     });
@@ -768,8 +837,7 @@ fn section_header(ui: &mut Ui, tab: Tab) {
 
 fn hrule(ui: &mut Ui, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(0), color);
+    ui.painter().rect_filled(rect, CornerRadius::same(0), color);
 }
 
 fn blend_color(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -815,8 +883,8 @@ fn process_elevated() -> bool {
 /// 卡片容器：图标 + 标题 + 说明，内容区由调用方决定。
 fn card(ui: &mut Ui, icon: Icon, title: &str, desc: &str, add: impl FnOnce(&mut Ui)) {
     Frame::NONE
-        .fill(theme::BG_SURFACE)
-        .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
+        .fill(theme::palette().bg_surface)
+        .stroke(Stroke::new(1.0, theme::palette().border_soft))
         .corner_radius(CornerRadius::same(CARD_RADIUS))
         .inner_margin(Margin::symmetric(18, 14))
         .show(ui, |ui| {
@@ -829,7 +897,7 @@ fn card(ui: &mut Ui, icon: Icon, title: &str, desc: &str, add: impl FnOnce(&mut 
                     ui.painter(),
                     Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
                     icon,
-                    theme::ACCENT_HOVER,
+                    theme::palette().accent_hover,
                     1.8,
                 );
                 ui.add_space(5.0);
@@ -839,10 +907,17 @@ fn card(ui: &mut Ui, icon: Icon, title: &str, desc: &str, add: impl FnOnce(&mut 
                         RichText::new(title)
                             .size(13.2)
                             .strong()
-                            .color(theme::TEXT),
+                            .color(theme::palette().text),
                     );
                     if !desc.is_empty() {
-                        ui.add(Label::new(RichText::new(desc).size(11.4).color(theme::TEXT_DIM)).wrap());
+                        ui.add(
+                            Label::new(
+                                RichText::new(desc)
+                                    .size(11.4)
+                                    .color(theme::palette().text_dim),
+                            )
+                            .wrap(),
+                        );
                     }
                 });
             });
@@ -854,12 +929,12 @@ fn card(ui: &mut Ui, icon: Icon, title: &str, desc: &str, add: impl FnOnce(&mut 
 
 /// 提示 / 警语卡片（弱色底 + 图标 + 标题 + 自动换行说明）。
 fn callout(ui: &mut Ui, icon: Icon, title: &str, text: &str, tone: Color32) {
-    let fill = blend_color(theme::BG_SURFACE, tone, 0.07);
-    let border = blend_color(theme::BORDER_SOFT, tone, 0.32);
+    let fill = blend_color(theme::palette().bg_surface, tone, 0.07);
+    let border = blend_color(theme::palette().border_soft, tone, 0.32);
     Frame::NONE
         .fill(fill)
         .stroke(Stroke::new(1.0, border))
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
         .inner_margin(Margin::symmetric(14, 12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -869,8 +944,8 @@ fn callout(ui: &mut Ui, icon: Icon, title: &str, text: &str, tone: Color32) {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
                 ui.painter().rect_filled(
                     r,
-                    CornerRadius::same(7),
-                    blend_color(theme::BG_SURFACE, tone, 0.17),
+                    CornerRadius::same(theme::RADIUS_CONTROL),
+                    blend_color(theme::palette().bg_surface, tone, 0.17),
                 );
                 draw_icon(
                     ui.painter(),
@@ -887,11 +962,16 @@ fn callout(ui: &mut Ui, icon: Icon, title: &str, text: &str, tone: Color32) {
                             RichText::new(title)
                                 .size(12.3)
                                 .strong()
-                                .color(theme::TEXT),
+                                .color(theme::palette().text),
                         );
                     }
                     ui.add(
-                        Label::new(RichText::new(text).size(11.5).color(theme::TEXT_DIM)).wrap(),
+                        Label::new(
+                            RichText::new(text)
+                                .size(11.5)
+                                .color(theme::palette().text_dim),
+                        )
+                        .wrap(),
                     );
                 });
             });
@@ -900,21 +980,35 @@ fn callout(ui: &mut Ui, icon: Icon, title: &str, text: &str, tone: Color32) {
 
 /// 状态胶囊（图标 + 文字 + 淡色底 + 细描边）。
 fn status_pill(ui: &mut Ui, icon: Icon, text: &str, color: Color32) -> Response {
+    status_pill_impl(ui, icon, text, color, None)
+}
+
+fn status_pill_sized(ui: &mut Ui, icon: Icon, text: &str, color: Color32, width: f32) -> Response {
+    status_pill_impl(ui, icon, text, color, Some(width))
+}
+
+fn status_pill_impl(
+    ui: &mut Ui,
+    icon: Icon,
+    text: &str,
+    color: Color32,
+    fixed_width: Option<f32>,
+) -> Response {
     let font = FontId::proportional(11.3);
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_owned(), font.clone(), color);
-    let w = 8.0 + 13.0 + 5.0 + galley.size().x + 9.0;
+    let w = fixed_width.unwrap_or(8.0 + 13.0 + 5.0 + galley.size().x + 9.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::hover());
     let p = ui.painter();
     p.rect_filled(
         rect,
-        CornerRadius::same(11),
+        CornerRadius::same(theme::RADIUS_PILL),
         Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 28),
     );
     p.rect_stroke(
         rect,
-        CornerRadius::same(11),
+        CornerRadius::same(theme::RADIUS_PILL),
         Stroke::new(
             1.0,
             Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 46),
@@ -952,15 +1046,19 @@ fn toggle_row(ui: &mut Ui, title: &str, desc: &str, value: &mut bool) -> bool {
     {
         let p = ui.painter();
         if pressed {
-            p.rect_filled(rect, CornerRadius::same(8), theme::BG_PRESSED);
+            p.rect_filled(rect, CornerRadius::same(8), theme::palette().bg_pressed);
         } else if hovered {
-            p.rect_filled(rect, CornerRadius::same(8), theme::BG_SURFACE_HOVER);
+            p.rect_filled(
+                rect,
+                CornerRadius::same(8),
+                theme::palette().bg_surface_hover,
+            );
         }
         if focused {
             p.rect_stroke(
                 rect,
                 CornerRadius::same(8),
-                Stroke::new(1.0, theme::ACCENT_BORDER),
+                Stroke::new(2.0, theme::palette().accent_focus),
                 egui::StrokeKind::Inside,
             );
         }
@@ -969,22 +1067,26 @@ fn toggle_row(ui: &mut Ui, title: &str, desc: &str, value: &mut bool) -> bool {
         let title_galley = p.layout(
             title.to_owned(),
             FontId::proportional(13.0),
-            theme::TEXT,
+            theme::palette().text,
             text_w,
         );
         let desc_galley = p.layout(
             desc.to_owned(),
             FontId::proportional(11.3),
-            theme::TEXT_DIM,
+            theme::palette().text_dim,
             text_w,
         );
         let total_h = title_galley.size().y + 3.0 + desc_galley.size().y;
         let top = rect.center().y - total_h / 2.0;
-        p.galley(Pos2::new(text_x, top), title_galley.clone(), theme::TEXT);
+        p.galley(
+            Pos2::new(text_x, top),
+            title_galley.clone(),
+            theme::palette().text,
+        );
         p.galley(
             Pos2::new(text_x, top + title_galley.size().y + 3.0),
             desc_galley,
-            theme::TEXT_DIM,
+            theme::palette().text_dim,
         );
         paint_switch(p, switch_rect, t, hovered);
     }
@@ -1003,17 +1105,17 @@ fn toggle_row(ui: &mut Ui, title: &str, desc: &str, value: &mut bool) -> bool {
 
 fn paint_switch(p: &egui::Painter, rect: Rect, t: f32, hovered: bool) {
     let off = if hovered {
-        Color32::from_rgb(72, 79, 99)
+        theme::palette().bg_hover
     } else {
-        Color32::from_rgb(56, 61, 78)
+        theme::palette().bg_card
     };
     let on_color = if hovered {
-        theme::ACCENT_HOVER
+        theme::palette().accent_action_hover
     } else {
-        theme::ACCENT
+        theme::palette().accent
     };
     let fill = blend_color(off, on_color, t);
-    p.rect_filled(rect, CornerRadius::same(11), fill);
+    p.rect_filled(rect, CornerRadius::same(theme::RADIUS_PILL), fill);
     let knob_x = rect.min.x + 11.0 + t * (rect.width() - 22.0);
     p.circle_filled(Pos2::new(knob_x, rect.center().y), 8.0, Color32::WHITE);
 }
@@ -1029,9 +1131,16 @@ fn setting_row(ui: &mut Ui, label: &str, desc: &str, add: impl FnOnce(&mut Ui, f
             ui.set_width(label_w);
             ui.spacing_mut().item_spacing.y = 3.0;
             ui.add_space(0.5);
-            ui.label(RichText::new(label).size(13.0).color(theme::TEXT));
+            ui.label(RichText::new(label).size(13.0).color(theme::palette().text));
             if !desc.is_empty() {
-                ui.add(Label::new(RichText::new(desc).size(11.3).color(theme::TEXT_DIM)).wrap());
+                ui.add(
+                    Label::new(
+                        RichText::new(desc)
+                            .size(11.3)
+                            .color(theme::palette().text_dim),
+                    )
+                    .wrap(),
+                );
             }
         });
         ui.add_space(ROW_GAP);
@@ -1055,8 +1164,8 @@ fn text_input(
         .hint_text(hint)
         .margin(Margin::symmetric(10, 6))
         .font(TextStyle::Body)
-        .text_color(theme::TEXT)
-        .background_color(theme::BG_INSET);
+        .text_color(theme::palette().text)
+        .background_color(theme::palette().bg_inset);
     if centered {
         edit = edit.align(Align2::CENTER_CENTER);
     }
@@ -1077,24 +1186,27 @@ fn segmented<T: PartialEq + Copy>(
     let widths: Vec<f32> = options
         .iter()
         .map(|(_, l)| {
-            p0.layout_no_wrap((*l).to_owned(), font.clone(), Color32::WHITE)
+            p0.layout_no_wrap((*l).to_owned(), font.clone(), theme::palette().text)
                 .size()
                 .x
                 + 24.0
         })
         .collect();
-    let total_w: f32 = widths.iter().sum::<f32>()
-        + pad * 2.0
-        + options.len().saturating_sub(1) as f32 * 2.0;
+    let total_w: f32 =
+        widths.iter().sum::<f32>() + pad * 2.0 + options.len().saturating_sub(1) as f32 * 2.0;
     // 只占位、不注册整块 hover 控件；否则会盖住下面各分段的点击命中区域。
     let (_, rect) = ui.allocate_space(Vec2::new(total_w, h));
     {
         let p = ui.painter();
-        p.rect_filled(rect, CornerRadius::same(9), theme::BG_INSET);
+        p.rect_filled(
+            rect,
+            CornerRadius::same(theme::RADIUS_CONTROL),
+            theme::palette().bg_inset,
+        );
         p.rect_stroke(
             rect,
-            CornerRadius::same(9),
-            Stroke::new(1.0, theme::BORDER_SOFT),
+            CornerRadius::same(theme::RADIUS_CONTROL),
+            Stroke::new(1.0, theme::palette().border_soft),
             egui::StrokeKind::Inside,
         );
     }
@@ -1103,10 +1215,8 @@ fn segmented<T: PartialEq + Copy>(
     let mut x = rect.min.x + pad;
     for (i, (val, label)) in options.iter().enumerate() {
         let w = widths[i];
-        let seg_rect = Rect::from_min_size(
-            Pos2::new(x, rect.min.y + pad),
-            Vec2::new(w, h - pad * 2.0),
-        );
+        let seg_rect =
+            Rect::from_min_size(Pos2::new(x, rect.min.y + pad), Vec2::new(w, h - pad * 2.0));
         let id = ui.make_persistent_id(("settings_seg", salt, i));
         let resp = ui
             .interact(seg_rect, id, Sense::click())
@@ -1115,31 +1225,39 @@ fn segmented<T: PartialEq + Copy>(
         {
             let p = ui.painter();
             if selected {
-                p.rect_filled(seg_rect, CornerRadius::same(7), theme::ACCENT);
+                p.rect_filled(
+                    seg_rect,
+                    CornerRadius::same(theme::RADIUS_CONTROL),
+                    theme::palette().segment_selected_bg,
+                );
             } else if resp.hovered() {
-                p.rect_filled(seg_rect, CornerRadius::same(7), theme::BG_HOVER);
+                p.rect_filled(
+                    seg_rect,
+                    CornerRadius::same(theme::RADIUS_CONTROL),
+                    theme::palette().bg_hover,
+                );
             }
             if resp.has_focus() {
                 p.rect_stroke(
                     seg_rect,
-                    CornerRadius::same(7),
+                    CornerRadius::same(theme::RADIUS_CONTROL),
                     Stroke::new(
-                        1.0,
+                        2.0,
                         if selected {
-                            Color32::from_rgb(191, 219, 254)
+                            theme::palette().accent_focus
                         } else {
-                            theme::ACCENT_BORDER
+                            theme::palette().accent_focus
                         },
                     ),
                     egui::StrokeKind::Inside,
                 );
             }
             let fg = if selected {
-                Color32::WHITE
+                theme::palette().segment_selected_text
             } else if resp.hovered() {
-                theme::TEXT
+                theme::palette().text
             } else {
-                theme::TEXT_DIM
+                theme::palette().text_dim
             };
             p.text(
                 seg_rect.center(),
@@ -1160,9 +1278,9 @@ fn segmented<T: PartialEq + Copy>(
 
 fn preview_chip(ui: &mut Ui, text: &str, max_width: f32) {
     Frame::NONE
-        .fill(theme::BG_INSET)
-        .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
-        .corner_radius(CornerRadius::same(7))
+        .fill(theme::palette().bg_inset)
+        .stroke(Stroke::new(1.0, theme::palette().border_soft))
+        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
         .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -1173,13 +1291,17 @@ fn preview_chip(ui: &mut Ui, text: &str, max_width: f32) {
                     ui.painter(),
                     Rect::from_center_size(r.center(), Vec2::splat(13.0)),
                     Icon::Image,
-                    theme::ACCENT_HOVER,
+                    theme::palette().accent_hover,
                     1.5,
                 );
                 ui.add_space(5.0);
-                let label = ui.label(RichText::new("预览").size(10.8).color(theme::TEXT_MUTED));
+                let label = ui.label(
+                    RichText::new("示例")
+                        .size(10.8)
+                        .color(theme::palette().text_muted),
+                );
                 ui.add_space(6.0);
-                // 文件名可能很长：按可用宽度截断，悬停可查看完整预览。
+                // 文件名可能很长：按可用宽度截断，悬停可查看完整示例。
                 let prefix_w = 14.0 + 5.0 + label.rect.width() + 6.0 + 20.0;
                 let text_w = (max_width - prefix_w).max(80.0);
                 let resp = ui
@@ -1192,7 +1314,7 @@ fn preview_chip(ui: &mut Ui, text: &str, max_width: f32) {
                                     RichText::new(text)
                                         .size(11.8)
                                         .monospace()
-                                        .color(theme::ACCENT_HOVER),
+                                        .color(theme::palette().accent_hover),
                                 )
                                 .truncate()
                                 .selectable(false),
@@ -1261,7 +1383,7 @@ fn tab_hotkeys(
             Icon::Warning,
             &format!("{} 个热键未生效", failed.len()),
             &text,
-            theme::WARNING,
+            theme::palette().warning,
         );
         ui.add_space(12.0);
     }
@@ -1325,18 +1447,18 @@ fn tab_hotkeys(
                 if state.hotkey_dirty {
                     let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
                     ui.painter()
-                        .circle_filled(dot.center(), 3.0, theme::WARNING);
+                        .circle_filled(dot.center(), 3.0, theme::palette().warning);
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new("有未应用的更改")
                             .size(11.3)
-                            .color(theme::WARNING),
+                            .color(theme::palette().warning),
                     );
                 } else {
                     ui.label(
                         RichText::new("修改后需点击右侧按钮重新注册")
                             .size(11.3)
-                            .color(theme::TEXT_DIM),
+                            .color(theme::palette().text_dim),
                     );
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1380,7 +1502,7 @@ fn tab_hotkeys(
         Icon::Info,
         "默认 F1–F5 与优先接管",
         "默认：F1 截图、F2 录屏、F3 钉图、F4 全屏、F5 窗口。F1–F5 为全局热键并优先于普通程序按键；若组合键已被其他程序注册，会自动启用低级键盘钩子接管。以管理员身份运行时，管理员窗口在前台也能生效；仍可在上方改绑或留空停用。",
-        theme::ACCENT_HOVER,
+        theme::palette().accent_hover,
     );
     false
 }
@@ -1393,73 +1515,94 @@ fn hotkey_row(
     applied: &str,
     status: Option<&HotkeySlotStatus>,
 ) {
-    let row_w = ui.available_width();
-    let input_w = 172.0;
-    let status_w = 96.0;
-    let gap = 10.0;
-    let label_w = (row_w - input_w - status_w - gap * 2.0).max(140.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::ZERO;
-        ui.allocate_ui_with_layout(
-            Vec2::new(label_w, 32.0),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.spacing_mut().item_spacing = Vec2::ZERO;
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-                draw_icon(
-                    ui.painter(),
-                    Rect::from_center_size(r.center(), Vec2::splat(16.0)),
-                    icon,
-                    theme::TEXT_DIM,
-                    1.6,
-                );
-                ui.add_space(5.0);
-                ui.label(RichText::new(label).size(13.0).color(theme::TEXT));
-            },
-        );
-        ui.add_space(gap);
-        let _ = text_input(ui, value, input_w, "例如 F1", true);
-        ui.add_space(gap);
-        let pending = value.as_str() != applied;
-        ui.allocate_ui_with_layout(
-            Vec2::new(status_w, 32.0),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.spacing_mut().item_spacing = Vec2::ZERO;
-                if pending {
-                    let pill = status_pill(ui, Icon::Edit, "待应用", theme::WARNING);
-                    let _ = pill.on_hover_text("修改后点击「应用并重新注册」生效");
-                } else {
-                    match status {
-                        Some(s) if s.registered => {
-                            let _ = status_pill(ui, Icon::Check, "已注册", theme::SUCCESS);
-                        }
-                        Some(s) => {
-                            if s.shortcut.trim().is_empty() {
-                                let pill =
-                                    status_pill(ui, Icon::Info, "未设置", theme::TEXT_DIM);
-                                let _ = pill
-                                    .on_hover_text("留空表示停用该快捷键；应用后生效");
-                            } else {
-                                let pill =
-                                    status_pill(ui, Icon::Warning, "注册失败", theme::WARNING);
-                                let _ = pill.on_hover_text(
-                                    s.error
-                                        .clone()
-                                        .unwrap_or_else(|| {
+    ui.allocate_ui_with_layout(
+        Vec2::new(HOTKEY_ROW_W, HOTKEY_ROW_H),
+        Layout::left_to_right(Align::Center),
+        |row| {
+            row.spacing_mut().item_spacing = Vec2::ZERO;
+            row.allocate_ui_with_layout(
+                Vec2::new(HOTKEY_LABEL_W, HOTKEY_ROW_H),
+                Layout::left_to_right(Align::Center),
+                |label_ui| {
+                    label_ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    let (r, _) = label_ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                    draw_icon(
+                        label_ui.painter(),
+                        Rect::from_center_size(r.center(), Vec2::splat(16.0)),
+                        icon,
+                        theme::palette().text_dim,
+                        1.6,
+                    );
+                    label_ui.add_space(5.0);
+                    label_ui.label(RichText::new(label).size(13.0).color(theme::palette().text));
+                },
+            );
+            row.add_space(HOTKEY_COLUMN_GAP);
+            let _ = text_input(row, value, HOTKEY_INPUT_W, "例如 F1", true);
+            row.add_space(HOTKEY_COLUMN_GAP);
+            let pending = value.as_str() != applied;
+            row.allocate_ui_with_layout(
+                Vec2::new(HOTKEY_STATUS_W, HOTKEY_ROW_H),
+                Layout::left_to_right(Align::Center),
+                |status_ui| {
+                    status_ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    if pending {
+                        let pill = status_pill_sized(
+                            status_ui,
+                            Icon::Edit,
+                            "待应用",
+                            theme::palette().warning,
+                            86.0,
+                        );
+                        let _ = pill.on_hover_text("修改后点击「应用并重新注册」生效");
+                    } else {
+                        match status {
+                            Some(s) if s.registered => {
+                                let _ = status_pill_sized(
+                                    status_ui,
+                                    Icon::Check,
+                                    "已注册",
+                                    theme::palette().success,
+                                    86.0,
+                                );
+                            }
+                            Some(s) => {
+                                if s.shortcut.trim().is_empty() {
+                                    let pill = status_pill_sized(
+                                        status_ui,
+                                        Icon::Info,
+                                        "未设置",
+                                        theme::palette().text_dim,
+                                        86.0,
+                                    );
+                                    let _ = pill.on_hover_text("留空表示停用该快捷键；应用后生效");
+                                } else {
+                                    let pill = status_pill_sized(
+                                        status_ui,
+                                        Icon::Warning,
+                                        "注册失败",
+                                        theme::palette().warning,
+                                        86.0,
+                                    );
+                                    let _ =
+                                        pill.on_hover_text(s.error.clone().unwrap_or_else(|| {
                                             "热键未生效，请尝试更换组合键".to_string()
-                                        }),
+                                        }));
+                                }
+                            }
+                            None => {
+                                status_ui.label(
+                                    RichText::new("—")
+                                        .size(12.0)
+                                        .color(theme::palette().text_faint),
                                 );
                             }
                         }
-                        None => {
-                            ui.label(RichText::new("—").size(12.0).color(theme::TEXT_FAINT));
-                        }
                     }
-                }
-            },
-        );
-    });
+                },
+            );
+        },
+    );
     ui.add_space(6.0);
 }
 
@@ -1536,7 +1679,8 @@ fn tab_save(ui: &mut Ui, config: &mut AppConfig) -> bool {
                     let mut dir = config.save.default_dir.to_string_lossy().to_string();
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::ZERO;
-                        if text_input(ui, &mut dir, input_w, "选择保存目录", false).changed() {
+                        if text_input(ui, &mut dir, input_w, "选择保存目录", false).changed()
+                        {
                             config.save.default_dir = dir.clone().into();
                             changed = true;
                         }
@@ -1554,7 +1698,7 @@ fn tab_save(ui: &mut Ui, config: &mut AppConfig) -> bool {
                         ui.label(
                             RichText::new("目录为空，将回退到程序当前工作目录")
                                 .size(11.2)
-                                .color(theme::WARNING),
+                                .color(theme::palette().warning),
                         );
                     }
                 },
@@ -1562,7 +1706,7 @@ fn tab_save(ui: &mut Ui, config: &mut AppConfig) -> bool {
             setting_row(
                 ui,
                 "文件名模板",
-                "支持 {date} / {time} 占位符",
+                "支持 {date} / {time} 占位符；时间精确到秒",
                 |ui, control_w| {
                     let w = control_w.min(360.0);
                     if text_input(
@@ -1578,7 +1722,7 @@ fn tab_save(ui: &mut Ui, config: &mut AppConfig) -> bool {
                     }
                     ui.add_space(6.0);
                     let preview = config
-                        .generate_save_path(None)
+                        .generate_save_preview_path(None)
                         .file_name()
                         .map(|n| n.to_string_lossy().to_string())
                         .unwrap_or_default();
@@ -1612,7 +1756,7 @@ fn tab_save(ui: &mut Ui, config: &mut AppConfig) -> bool {
                         ui.label(
                             RichText::new(config.save.default_format.display_name())
                                 .size(11.5)
-                                .color(theme::TEXT_DIM),
+                                .color(theme::palette().text_dim),
                         );
                     });
                 },
@@ -1624,8 +1768,7 @@ fn tab_save(ui: &mut Ui, config: &mut AppConfig) -> bool {
                     "数值越高画质越好、文件越大",
                     |ui, control_w| {
                         let mut quality = config.save.jpg_quality as i32;
-                        ui.spacing_mut().slider_width =
-                            (control_w - 84.0).clamp(150.0, 330.0);
+                        ui.spacing_mut().slider_width = (control_w - 84.0).clamp(150.0, 330.0);
                         if ui
                             .add(
                                 egui::Slider::new(&mut quality, 50..=100)
@@ -1653,8 +1796,8 @@ fn tab_watermark(ui: &mut Ui, config: &mut AppConfig) -> bool {
 
     // 启用水印：单独做成一张开关卡片，作为该页的第一决策点。
     Frame::NONE
-        .fill(theme::BG_SURFACE)
-        .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
+        .fill(theme::palette().bg_surface)
+        .stroke(Stroke::new(1.0, theme::palette().border_soft))
         .corner_radius(CornerRadius::same(CARD_RADIUS))
         .inner_margin(Margin::symmetric(10, 2))
         .show(ui, |ui| {
@@ -1714,14 +1857,14 @@ fn tab_watermark(ui: &mut Ui, config: &mut AppConfig) -> bool {
                                 config.watermark.resolved_text()
                             ))
                             .size(11.3)
-                            .color(theme::TEXT_DIM),
+                            .color(theme::palette().text_dim),
                         );
                         if config.watermark.text.trim().is_empty() {
                             ui.add_space(4.0);
                             ui.label(
                                 RichText::new("文字内容为空，开启水印也不会叠加任何内容")
                                     .size(11.2)
-                                    .color(theme::WARNING),
+                                    .color(theme::palette().warning),
                             );
                         }
                     },
@@ -1753,9 +1896,9 @@ fn tab_watermark(ui: &mut Ui, config: &mut AppConfig) -> bool {
                                 &name,
                                 text_w,
                                 if has_image {
-                                    theme::TEXT
+                                    theme::palette().text
                                 } else {
-                                    theme::TEXT_DIM
+                                    theme::palette().text_dim
                                 },
                                 full.as_deref(),
                             );
@@ -1783,7 +1926,7 @@ fn tab_watermark(ui: &mut Ui, config: &mut AppConfig) -> bool {
                             ui.label(
                                 RichText::new("尚未选择图片，导出时将回退为文字水印")
                                     .size(11.2)
-                                    .color(theme::WARNING),
+                                    .color(theme::palette().warning),
                             );
                         }
                     },
@@ -1844,8 +1987,7 @@ fn tab_watermark(ui: &mut Ui, config: &mut AppConfig) -> bool {
                     "旋转角度",
                     "负值逆时针；0° 为水平",
                     |ui, control_w| {
-                        ui.spacing_mut().slider_width =
-                            (control_w - 94.0).clamp(150.0, 326.0);
+                        ui.spacing_mut().slider_width = (control_w - 94.0).clamp(150.0, 326.0);
                         if ui
                             .add(
                                 egui::Slider::new(&mut config.watermark.angle_deg, -60.0..=60.0)
@@ -1868,7 +2010,7 @@ fn tab_watermark(ui: &mut Ui, config: &mut AppConfig) -> bool {
         Icon::Info,
         "导出时生效",
         "水印会在保存、复制与截图贴图时叠加到最终图像；编辑界面仅预览文字水印，图片水印与旋转以导出结果为准。",
-        theme::ACCENT_HOVER,
+        theme::palette().accent_hover,
     );
     changed
 }
@@ -1925,11 +2067,16 @@ fn tab_ocr(ui: &mut Ui, config: &mut AppConfig) -> bool {
         |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
-                let _ = status_pill(ui, Icon::Shield, "本地离线", theme::SUCCESS);
+                let _ = status_pill(ui, Icon::Shield, "本地离线", theme::palette().success);
                 ui.add_space(6.0);
-                let _ = status_pill(ui, Icon::Check, "无需联网", theme::ACCENT_HOVER);
+                let _ = status_pill(ui, Icon::Check, "无需联网", theme::palette().accent_hover);
                 ui.add_space(6.0);
-                let _ = status_pill(ui, Icon::Ocr, "Windows.Media.Ocr", theme::TEXT_DIM);
+                let _ = status_pill(
+                    ui,
+                    Icon::Ocr,
+                    "Windows.Media.Ocr",
+                    theme::palette().text_dim,
+                );
             });
             ui.add_space(10.0);
             ui.add(
@@ -1938,7 +2085,7 @@ fn tab_ocr(ui: &mut Ui, config: &mut AppConfig) -> bool {
                         "图像与识别结果不会上传。可在截图工具栏「OCR」、贴图右键菜单「识别文字」或历史记录中调用。",
                     )
                     .size(11.6)
-                    .color(theme::TEXT_DIM),
+                    .color(theme::palette().text_dim),
                 )
                 .wrap(),
             );
@@ -2020,7 +2167,7 @@ fn tab_archive(ui: &mut Ui, config: &mut AppConfig) -> bool {
         Icon::Info,
         "本地存储与文件管理",
         "截图归档与录屏文件仅保存在本机；可在「文件管理」中查看、播放、整理截图与录屏，回收站也统一在那里管理。",
-        theme::ACCENT_HOVER,
+        theme::palette().accent_hover,
     );
     changed
 }
@@ -2040,6 +2187,28 @@ fn tab_system(
         state.system.admin_autostart = crate::platform::startup::admin_autostart_enabled();
         state.system.startup_loaded = true;
     }
+
+    card(
+        ui,
+        Icon::Settings,
+        "主题外观",
+        "浅色与深色模式会应用到整个界面，选择后立即生效并自动保存",
+        |ui| {
+            setting_row(
+                ui,
+                "界面主题",
+                "浅色模式使用深色文字，便于阅读",
+                |ui, _control_w| {
+                    let options = [(ThemeMode::Light, "浅色"), (ThemeMode::Dark, "深色")];
+                    if segmented(ui, "appearance_theme", &options, &mut config.ui.theme) {
+                        theme::set_mode(config.ui.theme);
+                        theme::apply_visual_style(ui.ctx());
+                        changed = true;
+                    }
+                },
+            );
+        },
+    );
 
     card(
         ui,
@@ -2093,22 +2262,26 @@ fn tab_system(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
                         if elevated {
-                            let pill =
-                                status_pill(ui, Icon::Check, "管理员权限", theme::SUCCESS);
+                            let pill = status_pill(
+                                ui,
+                                Icon::Check,
+                                "管理员权限",
+                                theme::palette().success,
+                            );
                             let _ = pill.on_hover_text("可正常捕获并响应提权窗口");
                         } else {
-                            let pill =
-                                status_pill(ui, Icon::Warning, "标准用户", theme::WARNING);
-                            let _ = pill.on_hover_text("部分管理员窗口无法识别边界或注入滚轮");
-                            let resp = icon_text_button(
+                            let pill = status_pill(
                                 ui,
-                                Icon::Shield,
-                                "以管理员身份重启",
-                                false,
-                            )
-                            .on_hover_text(
-                                "重启并请求 UAC 管理员授权；正在进行的截图/录制会结束",
+                                Icon::Warning,
+                                "标准用户",
+                                theme::palette().warning,
                             );
+                            let _ = pill.on_hover_text("部分管理员窗口无法识别边界或注入滚轮");
+                            let resp =
+                                icon_text_button(ui, Icon::Shield, "以管理员身份重启", false)
+                                    .on_hover_text(
+                                        "重启并请求 UAC 管理员授权；正在进行的截图/录制会结束",
+                                    );
                             if resp.clicked() {
                                 state.system.notice = Some((
                                     "正在请求管理员权限，请在系统 UAC 弹窗中确认…".to_string(),
@@ -2141,8 +2314,7 @@ fn tab_system(
                     Err(e) => (e, true),
                 });
                 state.system.autostart = crate::platform::startup::autostart_enabled();
-                state.system.admin_autostart =
-                    crate::platform::startup::admin_autostart_enabled();
+                state.system.admin_autostart = crate::platform::startup::admin_autostart_enabled();
             }
 
             // 管理员开机自启（登录计划任务 /RL HIGHEST；需要当前已是管理员）
@@ -2165,8 +2337,7 @@ fn tab_system(
                         Ok(()) => ("已关闭管理员开机自启动".to_string(), false),
                         Err(e) => (e, true),
                     });
-                    state.system.autostart =
-                        crate::platform::startup::autostart_enabled();
+                    state.system.autostart = crate::platform::startup::autostart_enabled();
                     state.system.admin_autostart =
                         crate::platform::startup::admin_autostart_enabled();
                 }
@@ -2176,7 +2347,8 @@ fn tab_system(
                     "管理员开机自启动",
                     "已设置管理员登录计划任务；关闭需以管理员身份重启后操作",
                     |ui, _control_w| {
-                        let pill = status_pill(ui, Icon::Shield, "已启用", theme::SUCCESS);
+                        let pill =
+                            status_pill(ui, Icon::Shield, "已启用", theme::palette().success);
                         let _ = pill.on_hover_text("下次登录将以管理员权限自动启动");
                     },
                 );
@@ -2186,7 +2358,12 @@ fn tab_system(
                     "以管理员身份开机自启动",
                     "需先点击上方「以管理员身份重启」获得管理员权限后设置",
                     |ui, _control_w| {
-                        let pill = status_pill(ui, Icon::Warning, "需管理员权限", theme::WARNING);
+                        let pill = status_pill(
+                            ui,
+                            Icon::Warning,
+                            "需管理员权限",
+                            theme::palette().warning,
+                        );
                         let _ = pill.on_hover_text("以管理员身份重启后可开启");
                     },
                 );
@@ -2194,7 +2371,11 @@ fn tab_system(
 
             if let Some((message, error)) = &state.system.notice {
                 ui.add_space(4.0);
-                let tone = if *error { theme::WARNING } else { theme::SUCCESS };
+                let tone = if *error {
+                    theme::palette().warning
+                } else {
+                    theme::palette().success
+                };
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
@@ -2206,9 +2387,7 @@ fn tab_system(
                         1.7,
                     );
                     ui.add_space(5.0);
-                    ui.add(
-                        Label::new(RichText::new(message).size(11.3).color(tone)).wrap(),
-                    );
+                    ui.add(Label::new(RichText::new(message).size(11.3).color(tone)).wrap());
                 });
             }
         },
@@ -2225,7 +2404,7 @@ fn tab_system(
                     RichText::new(format!("FlashCap v{}", env!("CARGO_PKG_VERSION")))
                         .size(12.6)
                         .monospace()
-                        .color(theme::TEXT),
+                        .color(theme::palette().text),
                 );
             });
             setting_row(
@@ -2239,7 +2418,7 @@ fn tab_system(
                             RichText::new(compact_path(&full, 58))
                                 .size(11.5)
                                 .monospace()
-                                .color(theme::TEXT_DIM),
+                                .color(theme::palette().text_dim),
                         )
                         .wrap(),
                     );

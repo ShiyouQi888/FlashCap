@@ -290,8 +290,8 @@ mod imp {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, GetMessageW, KBDLLHOOKSTRUCT, MSG, SetWindowsHookExW,
-        TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP,
-        WM_SYSKEYDOWN, WM_SYSKEYUP,
+        TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN,
+        WM_SYSKEYUP,
     };
 
     /// 安装钩子的握手超时（正常应在毫秒级内完成）。
@@ -404,15 +404,14 @@ mod imp {
     fn hook_thread(ready_tx: mpsc::Sender<Result<(), String>>) {
         // 钩子安装前先同步一次物理修饰键状态（之后完全由钩子事件流维护）。
         init_modifier_state();
-        let hook = match unsafe {
-            SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook_proc), None, 0)
-        } {
-            Ok(hook) => hook,
-            Err(e) => {
-                let _ = ready_tx.send(Err(format!("安装低级键盘钩子失败: {e}")));
-                return;
-            }
-        };
+        let hook =
+            match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook_proc), None, 0) } {
+                Ok(hook) => hook,
+                Err(e) => {
+                    let _ = ready_tx.send(Err(format!("安装低级键盘钩子失败: {e}")));
+                    return;
+                }
+            };
         let _ = ready_tx.send(Ok(()));
 
         // 低级键盘钩子依赖本线程的消息循环接收回调；循环在 WM_QUIT / 出错时退出。

@@ -96,8 +96,8 @@ impl PlaybackHandle {
         if !meta.is_file() {
             return Err(format!("路径不是文件：{}", path.display()));
         }
-        let file = File::open(path)
-            .map_err(|e| format!("无法打开文件：{}（{e}）", path.display()))?;
+        let file =
+            File::open(path).map_err(|e| format!("无法打开文件：{}（{e}）", path.display()))?;
 
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = sync_channel::<PlaybackEvent>(FRAME_CHANNEL_CAPACITY);
@@ -244,14 +244,17 @@ fn play_mp4(
     if size == 0 {
         return Err(format!("文件为空，无法播放：{}", path.display()));
     }
-    let mut reader = Mp4Reader::read_header(file, size)
-        .map_err(|e| format!("解析 MP4 文件失败（{}，文件损坏或格式不受支持）：{e}", path.display()))?;
+    let mut reader = Mp4Reader::read_header(file, size).map_err(|e| {
+        format!(
+            "解析 MP4 文件失败（{}，文件损坏或格式不受支持）：{e}",
+            path.display()
+        )
+    })?;
 
     // 选出 track_id 最小的 H.264 视频轨，即「首条视频轨」（忽略音频轨）。
     let mut chosen: Option<u32> = None;
     for (&id, track) in reader.tracks() {
-        if matches!(track.media_type(), Ok(MediaType::H264))
-            && chosen.map_or(true, |cur| id < cur)
+        if matches!(track.media_type(), Ok(MediaType::H264)) && chosen.map_or(true, |cur| id < cur)
         {
             chosen = Some(id);
         }
@@ -301,8 +304,9 @@ fn play_mp4(
 
     // 关闭自动 flush，逐 sample 解码后再在末尾统一 flush，行为更可预测（与 openh264 官方 mp4 示例一致）。
     let decoder_config = DecoderConfig::new().flush_after_decode(Flush::NoFlush);
-    let mut decoder = Decoder::with_api_config(openh264::OpenH264API::from_source(), decoder_config)
-        .map_err(|e| format!("初始化 H.264 解码器失败：{e}"))?;
+    let mut decoder =
+        Decoder::with_api_config(openh264::OpenH264API::from_source(), decoder_config)
+            .map_err(|e| format!("初始化 H.264 解码器失败：{e}"))?;
 
     let mut annexb: Vec<u8> = Vec::new();
     let mut params_sent = false;
@@ -518,9 +522,12 @@ fn play_gif(
 ) -> Result<(), String> {
     let mut options = gif::DecodeOptions::new();
     options.set_color_output(gif::ColorOutput::RGBA);
-    let mut decoder = options
-        .read_info(file)
-        .map_err(|e| format!("解析 GIF 文件失败（{}，文件损坏或不是 GIF）：{e}", path.display()))?;
+    let mut decoder = options.read_info(file).map_err(|e| {
+        format!(
+            "解析 GIF 文件失败（{}，文件损坏或不是 GIF）：{e}",
+            path.display()
+        )
+    })?;
 
     let canvas_w = decoder.width() as usize;
     let canvas_h = decoder.height() as usize;
@@ -802,9 +809,8 @@ mod tests {
             .background_detection(false)
             .rate_control_mode(RateControlMode::Bufferbased)
             .skip_frames(false);
-        let mut encoder =
-            Encoder::with_api_config(openh264::OpenH264API::from_source(), config)
-                .map_err(|e| format!("初始化测试编码器失败：{e}"))?;
+        let mut encoder = Encoder::with_api_config(openh264::OpenH264API::from_source(), config)
+            .map_err(|e| format!("初始化测试编码器失败：{e}"))?;
 
         let mp4_cfg = mp4::Mp4Config {
             major_brand: test_fourcc("isom"),
@@ -927,9 +933,8 @@ mod tests {
         delay_centis: u16,
     ) -> Result<(), String> {
         let file = File::create(path).map_err(|e| format!("创建测试 GIF 失败：{e}"))?;
-        let mut encoder =
-            gif::Encoder::new(std::io::BufWriter::new(file), width, height, &[])
-                .map_err(|e| format!("初始化测试 GIF 编码器失败：{e}"))?;
+        let mut encoder = gif::Encoder::new(std::io::BufWriter::new(file), width, height, &[])
+            .map_err(|e| format!("初始化测试 GIF 编码器失败：{e}"))?;
         encoder
             .set_repeat(gif::Repeat::Infinite)
             .map_err(|e| format!("设置测试 GIF 循环失败：{e}"))?;
@@ -974,9 +979,7 @@ mod tests {
 
         // 长度前缀残缺 / NAL 越界应返回 Err 而不是 panic
         assert!(avcc_to_annexb(&[0, 0, 0], &sps, &pps, false, 4, &mut out).is_err());
-        assert!(
-            avcc_to_annexb(&[0, 0, 0, 9, 0x65], &sps, &pps, false, 4, &mut out).is_err()
-        );
+        assert!(avcc_to_annexb(&[0, 0, 0, 9, 0x65], &sps, &pps, false, 4, &mut out).is_err());
     }
 
     #[test]
@@ -1042,8 +1045,7 @@ mod tests {
         let dir = TestDir::new("gif");
         let path = dir.join("sample.gif");
         let (w, h) = (16u16, 12u16);
-        write_test_gif(&path, w, h, &[(230, 30, 30), (30, 30, 230)], 5)
-            .expect("生成测试 GIF 失败");
+        write_test_gif(&path, w, h, &[(230, 30, 30), (30, 30, 230)], 5).expect("生成测试 GIF 失败");
 
         let mut handle = PlaybackHandle::start(&path).expect("启动 GIF 播放失败");
         let collected = collect_events(&mut handle, Duration::from_secs(10));
@@ -1229,8 +1231,7 @@ mod tests {
     fn corrupt_mp4_reports_error_event_without_panic() {
         let dir = TestDir::new("bad");
         let path = dir.join("broken.mp4");
-        std::fs::write(&path, b"this is definitely not an mp4 file")
-            .expect("写损坏 MP4 失败");
+        std::fs::write(&path, b"this is definitely not an mp4 file").expect("写损坏 MP4 失败");
 
         let mut handle = PlaybackHandle::start(&path).expect("扩展名合法时应先成功启动");
         let collected = collect_events(&mut handle, Duration::from_secs(5));

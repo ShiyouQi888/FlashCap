@@ -89,8 +89,7 @@ impl RecorderHandle {
         if let Some(parent) = opts.output_path.parent()
             && !parent.as_os_str().is_empty()
         {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("创建录制输出目录失败: {e}"))?;
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建录制输出目录失败: {e}"))?;
         }
 
         let pause = Arc::new(AtomicBool::new(false));
@@ -181,8 +180,26 @@ fn record_loop(
     let mut frames: u64 = 0;
 
     match opts.format {
-        RecordFormat::Mp4 => encode_mp4_loop(opts, pause, stop, tx, frame_interval, &mut next_frame, &mut frames, start),
-        RecordFormat::Gif => encode_gif_loop(opts, pause, stop, tx, frame_interval, &mut next_frame, &mut frames, start),
+        RecordFormat::Mp4 => encode_mp4_loop(
+            opts,
+            pause,
+            stop,
+            tx,
+            frame_interval,
+            &mut next_frame,
+            &mut frames,
+            start,
+        ),
+        RecordFormat::Gif => encode_gif_loop(
+            opts,
+            pause,
+            stop,
+            tx,
+            frame_interval,
+            &mut next_frame,
+            &mut frames,
+            start,
+        ),
     }
 }
 
@@ -223,7 +240,12 @@ impl<W: std::io::Write + std::io::Seek> Mp4Muxer<W> {
         let mp4_cfg = mp4::Mp4Config {
             major_brand: fourcc("isom")?,
             minor_version: 512,
-            compatible_brands: vec![fourcc("isom")?, fourcc("iso2")?, fourcc("avc1")?, fourcc("mp41")?],
+            compatible_brands: vec![
+                fourcc("isom")?,
+                fourcc("iso2")?,
+                fourcc("avc1")?,
+                fourcc("mp41")?,
+            ],
             timescale: 1000,
         };
         let writer = mp4::Mp4Writer::write_start(writer, &mp4_cfg)
@@ -249,16 +271,25 @@ impl<W: std::io::Write + std::io::Seek> Mp4Muxer<W> {
 
         let src = RgbaSliceU8::new(rgba, (self.width, self.height));
         let yuv = YUVBuffer::from_rgba8_source(src);
-        let encoded = self.encoder.encode(&yuv).map_err(|e| format!("H.264 编码失败: {e}"))?;
+        let encoded = self
+            .encoder
+            .encode(&yuv)
+            .map_err(|e| format!("H.264 编码失败: {e}"))?;
         let is_sync = matches!(encoded.frame_type(), FrameType::IDR | FrameType::I);
 
         let mut avcc = Vec::new();
         for layer_idx in 0..encoded.num_layers() {
-            let Some(layer) = encoded.layer(layer_idx) else { continue };
+            let Some(layer) = encoded.layer(layer_idx) else {
+                continue;
+            };
             for n in 0..layer.nal_count() {
-                let Some(nal) = layer.nal_unit(n) else { continue };
+                let Some(nal) = layer.nal_unit(n) else {
+                    continue;
+                };
                 let raw = strip_annex_b_start_code(nal);
-                if raw.is_empty() { continue; }
+                if raw.is_empty() {
+                    continue;
+                }
                 match raw[0] & 0x1F {
                     7 => self.sps = Some(raw.to_vec()),
                     8 => self.pps = Some(raw.to_vec()),
@@ -268,10 +299,14 @@ impl<W: std::io::Write + std::io::Seek> Mp4Muxer<W> {
                 avcc.extend_from_slice(raw);
             }
         }
-        if avcc.is_empty() { return Ok(false); }
+        if avcc.is_empty() {
+            return Ok(false);
+        }
 
         if !self.track_added {
-            let (Some(s), Some(p)) = (self.sps.as_ref(), self.pps.as_ref()) else { return Ok(false) };
+            let (Some(s), Some(p)) = (self.sps.as_ref(), self.pps.as_ref()) else {
+                return Ok(false);
+            };
             let avc = mp4::AvcConfig {
                 width: self.width as u16,
                 height: self.height as u16,
@@ -284,7 +319,9 @@ impl<W: std::io::Write + std::io::Seek> Mp4Muxer<W> {
                 language: "und".to_string(),
                 media_conf: mp4::MediaConfig::AvcConfig(avc),
             };
-            self.writer.add_track(&track).map_err(|e| format!("添加 MP4 视频轨失败: {e}"))?;
+            self.writer
+                .add_track(&track)
+                .map_err(|e| format!("添加 MP4 视频轨失败: {e}"))?;
             self.track_added = true;
         }
 
@@ -295,13 +332,17 @@ impl<W: std::io::Write + std::io::Seek> Mp4Muxer<W> {
             is_sync,
             bytes: mp4::Bytes::from(avcc),
         };
-        self.writer.write_sample(1, &sample).map_err(|e| format!("写入 MP4 帧失败: {e}"))?;
+        self.writer
+            .write_sample(1, &sample)
+            .map_err(|e| format!("写入 MP4 帧失败: {e}"))?;
         self.frames += 1;
         Ok(true)
     }
 
     fn finish(mut self) -> Result<(), String> {
-        self.writer.write_end().map_err(|e| format!("收尾 MP4 文件失败: {e}"))
+        self.writer
+            .write_end()
+            .map_err(|e| format!("收尾 MP4 文件失败: {e}"))
     }
 }
 
@@ -320,8 +361,7 @@ fn encode_mp4_loop(
     // openh264 的 RGBA→YUV 转换要求宽高均为偶数；奇数尺寸录制区域先补 1 像素再编码，
     // 否则编码线程会直接 panic（此前导致任意奇数宽高选区/窗口都无法录制）。
     let (enc_w, enc_h) = (w.next_multiple_of(2), h.next_multiple_of(2));
-    let file = File::create(&opts.output_path)
-        .map_err(|e| format!("创建 MP4 文件失败: {e}"))?;
+    let file = File::create(&opts.output_path).map_err(|e| format!("创建 MP4 文件失败: {e}"))?;
     let mut muxer = Mp4Muxer::new(BufWriter::new(file), enc_w, enc_h, opts.fps)?;
     let frame_dur = muxer.frame_dur;
 
@@ -392,8 +432,7 @@ fn encode_gif_loop(
     started: Instant,
 ) -> Result<(), String> {
     let (w, h) = (opts.region.width as usize, opts.region.height as usize);
-    let file = File::create(&opts.output_path)
-        .map_err(|e| format!("创建 GIF 文件失败: {e}"))?;
+    let file = File::create(&opts.output_path).map_err(|e| format!("创建 GIF 文件失败: {e}"))?;
     let mut gif_enc = gif::Encoder::new(BufWriter::new(file), w as u16, h as u16, &[])
         .map_err(|e| format!("初始化 GIF 编码器失败: {e}"))?;
     gif_enc
@@ -429,8 +468,8 @@ fn encode_gif_loop(
         *next_frame = now + frame_interval;
 
         let region = opts.region;
-        let mut rgba = capture_screen_region_rgba(region.x, region.y, region.width, region.height)?
-            .into_raw();
+        let mut rgba =
+            capture_screen_region_rgba(region.x, region.y, region.width, region.height)?.into_raw();
         let mut frame = gif::Frame::from_rgba_speed(w as u16, h as u16, &mut rgba, quality);
         frame.delay = delay_centis;
         gif_enc
@@ -475,7 +514,11 @@ fn suggest_bitrate(w: usize, h: usize, fps: u32) -> u64 {
 
 /// 将 RGBA 帧补齐到偶数宽高（向右、向下复制边缘像素），已为偶数时零拷贝返回。
 /// openh264 的 `RgbaSliceU8`/`YUVBuffer` 转换硬性要求宽高均为偶数。
-fn pad_rgba_to_even<'a>(rgba: &'a [u8], w: usize, h: usize) -> (usize, usize, std::borrow::Cow<'a, [u8]>) {
+fn pad_rgba_to_even<'a>(
+    rgba: &'a [u8],
+    w: usize,
+    h: usize,
+) -> (usize, usize, std::borrow::Cow<'a, [u8]>) {
     let enc_w = w.next_multiple_of(2);
     let enc_h = h.next_multiple_of(2);
     if enc_w == w && enc_h == h {
@@ -520,8 +563,14 @@ mod tests {
 
     #[test]
     fn test_strip_annex_b_start_code() {
-        assert_eq!(strip_annex_b_start_code(&[0, 0, 0, 1, 0x67, 0x42]), &[0x67, 0x42]);
-        assert_eq!(strip_annex_b_start_code(&[0, 0, 1, 0x68, 0xce]), &[0x68, 0xce]);
+        assert_eq!(
+            strip_annex_b_start_code(&[0, 0, 0, 1, 0x67, 0x42]),
+            &[0x67, 0x42]
+        );
+        assert_eq!(
+            strip_annex_b_start_code(&[0, 0, 1, 0x68, 0xce]),
+            &[0x68, 0xce]
+        );
         assert_eq!(strip_annex_b_start_code(&[0x65, 0x88]), &[0x65, 0x88]);
     }
 
@@ -587,13 +636,17 @@ mod tests {
 
         let bytes = cursor.into_inner();
         assert!(bytes.len() > 500, "MP4 文件过小，疑似没有有效帧");
-        let mut reader = mp4::Mp4Reader::read_header(std::io::Cursor::new(&bytes), bytes.len() as u64)
-            .expect("解析 MP4 失败");
+        let mut reader =
+            mp4::Mp4Reader::read_header(std::io::Cursor::new(&bytes), bytes.len() as u64)
+                .expect("解析 MP4 失败");
         let ids: Vec<u32> = reader.tracks().keys().copied().collect();
         assert_eq!(ids.len(), 1, "应恰好有一条视频轨");
         let track = reader.tracks().get(&ids[0]).unwrap();
         assert_eq!(track.media_type().unwrap(), mp4::MediaType::H264);
         assert_eq!(track.sample_count(), count as u32, "帧数应与喂入数量一致");
-        assert!(reader.read_sample(ids[0], 1).unwrap().is_some(), "应能读回首帧 sample");
+        assert!(
+            reader.read_sample(ids[0], 1).unwrap().is_some(),
+            "应能读回首帧 sample"
+        );
     }
 }

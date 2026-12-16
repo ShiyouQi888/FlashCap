@@ -1,5 +1,7 @@
 use crate::core::annotation::{AnnotationItem, AnnotationKind, PixelPoint, PixelRect, RgbaColor};
-use crate::core::config::{ImageFormatConfig, WatermarkConfig, WatermarkPosition, ensure_parent_dir};
+use crate::core::config::{
+    ImageFormatConfig, WatermarkConfig, WatermarkPosition, ensure_parent_dir,
+};
 use crate::platform::windows_util::find_system_cjk_font_bytes;
 use ab_glyph::{Font, FontArc, PxScale, ScaleFont};
 use image::{DynamicImage, GenericImageView, ImageEncoder, Rgba, RgbaImage};
@@ -63,7 +65,15 @@ pub fn rasterize_capture_with_watermark(
             block_size,
         } = &item.kind
         {
-            apply_mosaic_to_image(&mut result, ox, oy, points, *is_rect, *brush_radius, *block_size);
+            apply_mosaic_to_image(
+                &mut result,
+                ox,
+                oy,
+                points,
+                *is_rect,
+                *brush_radius,
+                *block_size,
+            );
         }
     }
 
@@ -79,11 +89,16 @@ pub fn rasterize_capture_with_watermark(
                     fill_color,
                     corner_radius,
                 } => {
-                    let r = PixelRect::from_two_points(
-                        start.offset(-ox, -oy),
-                        end.offset(-ox, -oy),
+                    let r =
+                        PixelRect::from_two_points(start.offset(-ox, -oy), end.offset(-ox, -oy));
+                    draw_rect(
+                        &mut overlay,
+                        r,
+                        *stroke_color,
+                        *stroke_width,
+                        *fill_color,
+                        *corner_radius,
                     );
-                    draw_rect(&mut overlay, r, *stroke_color, *stroke_width, *fill_color, *corner_radius);
                 }
                 AnnotationKind::Ellipse {
                     start,
@@ -92,10 +107,8 @@ pub fn rasterize_capture_with_watermark(
                     stroke_width,
                     fill_color,
                 } => {
-                    let r = PixelRect::from_two_points(
-                        start.offset(-ox, -oy),
-                        end.offset(-ox, -oy),
-                    );
+                    let r =
+                        PixelRect::from_two_points(start.offset(-ox, -oy), end.offset(-ox, -oy));
                     draw_ellipse(&mut overlay, r, *stroke_color, *stroke_width, *fill_color);
                 }
                 AnnotationKind::Arrow {
@@ -221,7 +234,9 @@ pub fn apply_mosaic_to_image(
             let hit = if let Some(r) = rect_bounds {
                 r.contains(center)
             } else {
-                local_pts.iter().any(|p| p.distance_to(center) <= brush_radius)
+                local_pts
+                    .iter()
+                    .any(|p| p.distance_to(center) <= brush_radius)
             };
 
             if hit {
@@ -284,7 +299,13 @@ fn draw_rect(
     if let Some(path) = path {
         if let Some(fill) = fill_color {
             let paint = to_skia_paint(fill);
-            pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+            pixmap.fill_path(
+                &path,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
         }
         if stroke_width > 0.0 {
             let paint = to_skia_paint(stroke_color);
@@ -354,7 +375,13 @@ fn draw_ellipse(
     if let Some(path) = pb.finish() {
         if let Some(fill) = fill_color {
             let paint = to_skia_paint(fill);
-            pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+            pixmap.fill_path(
+                &path,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
         }
         if stroke_width > 0.0 {
             let paint = to_skia_paint(stroke_color);
@@ -413,7 +440,13 @@ fn draw_arrow(
     head.line_to(base_x - nx * half_w, base_y - ny * half_w);
     head.close();
     if let Some(path) = head.finish() {
-        pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+        pixmap.fill_path(
+            &path,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
     }
 }
 
@@ -496,7 +529,10 @@ fn draw_watermark(overlay: &mut Pixmap, wm: &WatermarkConfig) {
         let mut pm = Pixmap::new(resized.width().max(1), resized.height().max(1));
         if let Some(ref mut p) = pm {
             let data = p.data_mut();
-            for (dst, src) in data.chunks_exact_mut(4).zip(resized.as_raw().chunks_exact(4)) {
+            for (dst, src) in data
+                .chunks_exact_mut(4)
+                .zip(resized.as_raw().chunks_exact(4))
+            {
                 let a = src[3] as f32 / 255.0;
                 dst[0] = (src[0] as f32 * a) as u8;
                 dst[1] = (src[1] as f32 * a) as u8;
@@ -535,7 +571,11 @@ fn draw_watermark(overlay: &mut Pixmap, wm: &WatermarkConfig) {
             let mut y = -sh;
             let mut row = 0usize;
             while y < oh + step_y {
-                let mut x = if row % 2 == 0 { -sw * 0.5 } else { step_x * 0.5 - sw * 0.5 };
+                let mut x = if row % 2 == 0 {
+                    -sw * 0.5
+                } else {
+                    step_x * 0.5 - sw * 0.5
+                };
                 while x < ow + step_x {
                     let tf = Transform::from_translate(-sw * 0.5, -sh * 0.5)
                         .post_rotate(angle)
@@ -587,7 +627,14 @@ fn render_text_stamp_pixmap(text: &str, font_size: f32, color: RgbaColor) -> Opt
     let pm_w = (width.ceil() as u32 + 12).max(16);
     let pm_h = (height.ceil() as u32 + 10).max(16);
     let mut pm = Pixmap::new(pm_w, pm_h)?;
-    draw_text(&mut pm, PixelPoint::new(0.0, 0.0), text, font_size, color, None);
+    draw_text(
+        &mut pm,
+        PixelPoint::new(0.0, 0.0),
+        text,
+        font_size,
+        color,
+        None,
+    );
     Some(pm)
 }
 
@@ -636,7 +683,13 @@ fn draw_text(
         );
         if let Some(path) = build_rounded_rect_path(box_rect, 6.0) {
             let paint = to_skia_paint(bg);
-            pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+            pixmap.fill_path(
+                &path,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
         }
     }
 
@@ -740,8 +793,10 @@ pub fn save_image_to_file(
             let rgb = DynamicImage::ImageRgba8(img.clone()).to_rgb8();
             let file = File::create(path).map_err(|e| format!("创建 JPG 文件失败: {e}"))?;
             let writer = BufWriter::new(file);
-            let encoder =
-                image::codecs::jpeg::JpegEncoder::new_with_quality(writer, jpg_quality.clamp(10, 100));
+            let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(
+                writer,
+                jpg_quality.clamp(10, 100),
+            );
             encoder
                 .write_image(
                     rgb.as_raw(),

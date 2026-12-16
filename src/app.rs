@@ -3,10 +3,12 @@ use crate::core::annotation::{
 };
 use crate::core::config::{AppConfig, RecordFormat};
 use crate::core::history::{HistorySource, HistoryStore};
+use crate::core::rasterizer::{rasterize_capture_with_watermark, save_image_to_file};
 use crate::core::recorder::{RecordEvent, RecordOptions, RecordRegion, RecorderHandle};
 use crate::core::recordings::RecordingStore;
-use crate::core::rasterizer::{rasterize_capture_with_watermark, save_image_to_file};
-use crate::core::state::{AppCommand, CaptureMode, CaptureSession, ToolStyle};
+use crate::core::state::{
+    AppCommand, CaptureMode, CaptureSession, RecordPresetPlacement, ToolStyle,
+};
 use crate::platform::capture::{capture_desktop_snapshot, monitor_region_at_cursor};
 use crate::platform::clipboard::{
     last_copied_image, read_image_from_clipboard, write_image_to_clipboard,
@@ -19,12 +21,13 @@ use crate::ui::ocr_win::{OcrAction, OcrWindowState, render_ocr_window};
 use crate::ui::pin_window::{
     MAX_PIN_WINDOWS, PinAction, PinGroup, PinItem, disable_all_click_through, render_pin_windows,
 };
+use crate::ui::record_win::{
+    RECORD_BORDER_TITLE, RecordControlAction, RecordScopeChoice, RecordSetupAction,
+    RecordSetupInfo, render_record_border, render_record_control_bar, render_record_countdown,
+    render_record_setup,
+};
 use crate::ui::scroll_win::{
     ScrollAction, ScrollCaptureSession, render_scroll_capture_ui, step_scroll_capture_logic,
-};
-use crate::ui::record_win::{
-    RECORD_BORDER_TITLE, RecordControlAction, RecordScopeChoice, RecordSetupAction, RecordSetupInfo,
-    render_record_border, render_record_control_bar, render_record_countdown, render_record_setup,
 };
 use crate::ui::settings_win::{SettingsUiState, render_settings_window};
 use crate::ui::theme::setup_fonts_and_style;
@@ -90,6 +93,8 @@ pub struct FlashCapApp {
     pending_capture: Option<(CaptureMode, Instant)>,
     /// 下一次进入覆盖层是否为「录制范围选择」模式
     capture_for_record: bool,
+    /// 下一次录制覆盖层的固定尺寸预设。
+    capture_record_preset: Option<(u32, u32)>,
     /// 覆盖层已关闭、等待弹出的「另存为」任务
     pending_save_as: Option<PendingSaveAs>,
     /// 后台「另存为」对话框结果接收端
@@ -130,6 +135,7 @@ impl FlashCapApp {
         config: AppConfig,
         open_settings_on_start: bool,
     ) -> Self {
+        crate::ui::theme::set_mode(config.ui.theme);
         setup_fonts_and_style(&cc.egui_ctx);
 
         let (cmd_tx, cmd_rx) = mpsc::channel();
@@ -171,6 +177,7 @@ impl FlashCapApp {
             overlay_ui: CaptureOverlayUi::default(),
             pending_capture: None,
             capture_for_record: false,
+            capture_record_preset: None,
             pending_save_as: None,
             save_dialog_rx: None,
             scroll_session: None,
@@ -201,8 +208,7 @@ impl FlashCapApp {
 
     /// 生成录制输出路径（复用保存目录与文件名模板，替换为视频扩展名）
     fn record_output_path(&self, format: RecordFormat) -> std::path::PathBuf {
-        let base = self.config.generate_save_path(None);
-        base.with_extension(format.extension())
+        self.config.generate_output_path(format.extension())
     }
 
     /// 录制开始前收起本应用的工具条/贴图，避免它们被录进画面（遵循截图前的隐藏设置）。
@@ -284,29 +290,15 @@ impl FlashCapApp {
         self.set_toast("录制将在 3 秒后开始，可点击倒计时窗口取消");
     }
 
-    /// 直接录制当前显示器（托盘/热键快捷入口）
-    fn start_monitor_recording(&mut self) {
-        self.prepare_record(RecordScopeChoice::CurrentMonitor, None);
-    }
-
-    /// 按常用视频尺寸预设，在光标所在显示器居中录制固定像素区域。
-    fn prepare_record_fixed_size(&mut self, width: u32, height: u32) {
-        let monitor = match monitor_region_at_cursor(false) {
-            Ok(m) => m,
-            Err(e) => {
-                self.set_toast(format!("无法确定录制显示器：{e}"));
-                return;
-            }
-        };
-        // 预设尺寸大于屏幕时按屏幕大小收敛，避免选区越出显示器。
-        let w = width.clamp(2, monitor.width.max(2));
-        let h = height.clamp(2, monitor.height.max(2));
-        let x = monitor.x + (monitor.width.saturating_sub(w) / 2) as i32;
-        let y = monitor.y + (monitor.height.saturating_sub(h) / 2) as i32;
-        self.prepare_record(
-            RecordScopeChoice::Selection,
-            Some(RecordRegion::new(x, y, w, h)),
-        );
+    /// 按常用视频尺寸预设进入鼠标定位覆盖层，点击确认位置后再开始倒计时。
+    fn prepare_record_fixed_size(&mut self, ctx: &egui::Context, width: u32, height: u32) {
+        if self.recorder.is_some() || self.pending_record.is_some() {
+            self.set_toast("已有录制正在进行");
+            return;
+        }
+        self.capture_for_record = true;
+        self.capture_record_preset = Some((width.max(2), height.max(2)));
+        self.begin_capture(ctx, CaptureMode::RegionOrWindow);
     }
 
     /// 倒计时到点后真正启动后台录制线程
@@ -339,17 +331,28 @@ impl FlashCapApp {
         }
         // 线程已退出说明所有事件都已入队并被上面排空；即便线程异常退出（无 Finished 事件）
         // 也要回收句柄，避免悬浮控制条永久卡住。
-        let thread_exited = self.recorder.as_ref().map(|r| r.is_finished()).unwrap_or(false);
+        let thread_exited = self
+            .recorder
+            .as_ref()
+            .map(|r| r.is_finished())
+            .unwrap_or(false);
         let mut finished = thread_exited;
         let mut saw_terminal = false;
         for ev in events {
             match ev {
                 RecordEvent::Started => {}
-                RecordEvent::Progress { frames, elapsed_secs } => {
+                RecordEvent::Progress {
+                    frames,
+                    elapsed_secs,
+                } => {
                     self.record_frames = frames;
                     self.record_elapsed = elapsed_secs;
                 }
-                RecordEvent::Finished { path, frames, bytes } => {
+                RecordEvent::Finished {
+                    path,
+                    frames,
+                    bytes,
+                } => {
                     let mb = bytes as f32 / 1024.0 / 1024.0;
                     self.set_toast(format!(
                         "录制完成：{} 帧 · {:.1} MB · {}",
@@ -357,7 +360,12 @@ impl FlashCapApp {
                         mb,
                         path.display()
                     ));
-                    tracing::info!("录制完成 path={} frames={} bytes={}", path.display(), frames, bytes);
+                    tracing::info!(
+                        "录制完成 path={} frames={} bytes={}",
+                        path.display(),
+                        frames,
+                        bytes
+                    );
                     let fps = if self.config.record.format == RecordFormat::Gif {
                         self.config.record.fps.min(20)
                     } else {
@@ -400,6 +408,7 @@ impl FlashCapApp {
             || self.scroll_session.is_some()
         {
             self.capture_for_record = false;
+            self.capture_record_preset = None;
             return;
         }
         let need_delay = (self.config.capture.hide_dock_before_capture && self.dock_visible)
@@ -431,6 +440,7 @@ impl FlashCapApp {
     fn execute_capture_now(&mut self, mode: CaptureMode) {
         let record_select = self.capture_for_record;
         self.capture_for_record = false;
+        let record_preset = self.capture_record_preset.take();
         match capture_desktop_snapshot(
             mode,
             self.config.capture.fullscreen_all_monitors,
@@ -444,6 +454,8 @@ impl FlashCapApp {
                     snap.image.height() as f32,
                 );
                 let is_fullscreen = mode == CaptureMode::FullScreen;
+                let record_preset =
+                    record_preset.map(|(width, height)| RecordPresetPlacement { width, height });
                 self.overlay_ui.reset();
                 self.capture_session = Some(CaptureSession {
                     mode,
@@ -453,7 +465,7 @@ impl FlashCapApp {
                     base_image: snap.image,
                     selection: if is_fullscreen { Some(bounds) } else { None },
                     selection_confirmed: is_fullscreen,
-                    window_detect_enabled: true,
+                    window_detect_enabled: record_preset.is_none(),
                     hovered_window: None,
                     active_tool: AnnotationTool::Select,
                     tool_style: ToolStyle::default(),
@@ -463,6 +475,7 @@ impl FlashCapApp {
                     toast: None,
                     has_elevated_window_warning: snap.has_elevated_window_warning,
                     record_select,
+                    record_preset,
                 });
             }
             Err(e) => {
@@ -477,7 +490,8 @@ impl FlashCapApp {
         let h = img.height() as f32;
         let bounds = PixelRect::new(0.0, 0.0, w, h);
         // 在主屏幕居中构造展示区域，使历史图片与长截图可直接使用完整的标注/水印/OCR/输出能力
-        let virtual_rect = PixelRect::new(120.0, 80.0, w.clamp(640.0, 1400.0), h.clamp(420.0, 900.0));
+        let virtual_rect =
+            PixelRect::new(120.0, 80.0, w.clamp(640.0, 1400.0), h.clamp(420.0, 900.0));
         self.overlay_ui.reset();
         self.capture_session = Some(CaptureSession {
             mode,
@@ -497,6 +511,7 @@ impl FlashCapApp {
             toast: None,
             has_elevated_window_warning: false,
             record_select: false,
+            record_preset: None,
         });
     }
 
@@ -620,12 +635,7 @@ impl FlashCapApp {
             "webp" => crate::core::config::ImageFormatConfig::Webp,
             _ => crate::core::config::ImageFormatConfig::Png,
         };
-        match save_image_to_file(
-            &outcome.image,
-            &path,
-            fmt,
-            self.config.save.jpg_quality,
-        ) {
+        match save_image_to_file(&outcome.image, &path, fmt, self.config.save.jpg_quality) {
             Ok(()) => {
                 self.record_history(&outcome.image, outcome.hist_src);
                 self.set_toast(format!("已保存: {}", path.display()));
@@ -644,10 +654,8 @@ impl FlashCapApp {
                     if self.recorder.is_some() || self.pending_record.is_some() {
                         self.set_toast("已有录制正在进行");
                     } else {
-                        // 录屏主入口：直接进入跟随鼠标的范围选择覆盖层。
-                        // 悬停窗口自动高亮识别，单击窗口或拖动框选后即进入倒计时。
-                        self.record_setup_open = false;
-                        self.begin_record_capture(ctx);
+                        // 先展示录制范围与尺寸选项，用户选择后再进入选区 / 倒计时流程。
+                        self.record_setup_open = true;
                     }
                 }
                 AppCommand::OpenRecordSetup => {
@@ -656,9 +664,6 @@ impl FlashCapApp {
                     } else {
                         self.record_setup_open = true;
                     }
-                }
-                AppCommand::RecordCurrentMonitor => {
-                    self.start_monitor_recording();
                 }
                 AppCommand::PinFromClipboard => match read_clipboard_image_with_fallback() {
                     Ok((img, fallback)) => {
@@ -753,10 +758,8 @@ impl FlashCapApp {
                             }
                             Err(e) => {
                                 self._single_instance = SingleInstanceGuard::try_acquire().ok();
-                                self.settings_ui.set_system_notice(
-                                    format!("无法以管理员身份重启：{e}"),
-                                    true,
-                                );
+                                self.settings_ui
+                                    .set_system_notice(format!("无法以管理员身份重启：{e}"), true);
                             }
                         }
                     }
@@ -1088,9 +1091,7 @@ impl eframe::App for FlashCapApp {
                 save_dir: self.config.save.default_dir.as_path(),
                 hotkey: self.config.hotkeys.screen_record.as_str(),
             };
-            if let Some(action) =
-                render_record_setup(&ctx, &mut self.record_setup_open, &info)
-            {
+            if let Some(action) = render_record_setup(&ctx, &mut self.record_setup_open, &info) {
                 match action {
                     RecordSetupAction::Start(RecordScopeChoice::Selection) => {
                         // 进入录制范围选择覆盖层：单击窗口或拖动框选区域后直接开始录制
@@ -1098,7 +1099,7 @@ impl eframe::App for FlashCapApp {
                     }
                     RecordSetupAction::Start(scope) => self.prepare_record(scope, None),
                     RecordSetupAction::StartPreset { width, height } => {
-                        self.prepare_record_fixed_size(width, height);
+                        self.prepare_record_fixed_size(&ctx, width, height);
                     }
                     RecordSetupAction::Cancel => {}
                     RecordSetupAction::OpenSettings => {
@@ -1121,7 +1122,9 @@ impl eframe::App for FlashCapApp {
 
         // 1c. 录制倒计时（v1.2）
         if let Some((opts, start_at)) = &self.pending_record {
-            let secs_left = start_at.saturating_duration_since(Instant::now()).as_secs_f32();
+            let secs_left = start_at
+                .saturating_duration_since(Instant::now())
+                .as_secs_f32();
             let record_region = opts.region;
             if secs_left <= 0.0 {
                 let opts = opts.clone();
@@ -1137,7 +1140,11 @@ impl eframe::App for FlashCapApp {
         // 1d. 录制中悬浮控制条（v1.2）
         if self.recorder.is_some() {
             if let Some(region) = self.record_region {
-                let paused = self.recorder.as_ref().map(|r| r.is_paused()).unwrap_or(false);
+                let paused = self
+                    .recorder
+                    .as_ref()
+                    .map(|r| r.is_paused())
+                    .unwrap_or(false);
                 let ext = self.config.record.format.extension();
                 if let Some(act) = render_record_control_bar(
                     &ctx,
@@ -1152,7 +1159,11 @@ impl eframe::App for FlashCapApp {
                             if let Some(rec) = &self.recorder {
                                 let next = !rec.is_paused();
                                 rec.set_paused(next);
-                                self.set_toast(if next { "录制已暂停" } else { "录制已继续" });
+                                self.set_toast(if next {
+                                    "录制已暂停"
+                                } else {
+                                    "录制已继续"
+                                });
                             }
                         }
                         RecordControlAction::Stop => {
@@ -1165,16 +1176,17 @@ impl eframe::App for FlashCapApp {
                 }
                 // 控制条必须悬浮在录制区域上方；创建后的当帧立即设置窗口亲和性，
                 // 让它从一开始就被排除在 GDI 录屏画面之外。
-                let _ = crate::platform::windows_util::exclude_window_from_capture(
-                    "FlashCap 录制控制",
-                );
+                let _ =
+                    crate::platform::windows_util::exclude_window_from_capture("FlashCap 录制控制");
 
                 // 区域边界框：悬浮在画面上标出录制范围，但本身绝不进入视频。
                 // 每帧重试设置窗口亲和性，覆盖窗口刚创建、HWND 尚未就绪的那一帧；
                 // 若持续失败（旧系统不支持），宁可彻底关掉边框也不让它被录进去。
                 if !self.record_border_suppressed {
                     render_record_border(&ctx, region, paused);
-                    if crate::platform::windows_util::exclude_window_from_capture(RECORD_BORDER_TITLE) {
+                    if crate::platform::windows_util::exclude_window_from_capture(
+                        RECORD_BORDER_TITLE,
+                    ) {
                         self.record_border_exclude_failures = 0;
                     } else if self.record_border_exclude_failures.saturating_add(1) >= 40 {
                         self.record_border_suppressed = true;
@@ -1253,8 +1265,11 @@ impl eframe::App for FlashCapApp {
                 }
                 PinAction::RunOcr(img) => {
                     self.ocr_win.language = self.config.ocr.preferred_language.clone();
-                    self.ocr_win
-                        .open_for_image(&ctx, (*img).clone(), self.capture_session.is_some());
+                    self.ocr_win.open_for_image(
+                        &ctx,
+                        (*img).clone(),
+                        self.capture_session.is_some(),
+                    );
                 }
                 PinAction::CollapseIntoGroup(pin_id) => {
                     self.collapse_pins_into_group(pin_id);

@@ -2,40 +2,43 @@ use std::fs;
 use std::path::Path;
 
 #[cfg(windows)]
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, POINT, RECT};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, POINT, RECT,
+};
 #[cfg(windows)]
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
-#[cfg(windows)]
-use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
-#[cfg(windows)]
-use windows::Win32::System::Threading::{
-    CreateMutexW, GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
-};
-#[cfg(windows)]
-use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
-};
 #[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
 };
 #[cfg(windows)]
+use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+#[cfg(windows)]
+use windows::Win32::System::Threading::{
+    CreateMutexW, GetCurrentProcess, OpenProcess, OpenProcessToken,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
+#[cfg(windows)]
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
+#[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
 };
-#[cfg(windows)]
-use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetCursorPos, SetCursorPos, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
-};
-#[cfg(windows)]
-use windows::core::PCWSTR;
 #[cfg(windows)]
 use windows::Win32::UI::Shell::ShellExecuteW;
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 #[cfg(windows)]
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, GetCursorPos, SetCursorPos, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+};
+#[cfg(windows)]
 use windows::core::HSTRING;
+#[cfg(windows)]
+use windows::core::PCWSTR;
 
 pub struct SingleInstanceGuard {
     #[cfg(windows)]
@@ -203,8 +206,7 @@ pub fn capture_screen_region_rgba(
             px[3] = 255;
         }
 
-        image::RgbaImage::from_raw(width, height, buf)
-            .ok_or_else(|| "构造区域位图失败".to_string())
+        image::RgbaImage::from_raw(width, height, buf).ok_or_else(|| "构造区域位图失败".to_string())
     }
     #[cfg(not(windows))]
     {
@@ -330,9 +332,7 @@ pub fn open_path_in_system(path: &Path) -> Result<(), String> {
     {
         let target = HSTRING::from(path.to_string_lossy().as_ref());
         let verb = HSTRING::from("open");
-        let result = unsafe {
-            ShellExecuteW(None, &verb, &target, None, None, SW_SHOWNORMAL)
-        };
+        let result = unsafe { ShellExecuteW(None, &verb, &target, None, None, SW_SHOWNORMAL) };
         if result.0 as isize > 32 {
             Ok(())
         } else {
@@ -341,7 +341,11 @@ pub fn open_path_in_system(path: &Path) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
-        let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        let opener = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
         std::process::Command::new(opener)
             .arg(path)
             .spawn()

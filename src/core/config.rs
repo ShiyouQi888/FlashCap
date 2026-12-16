@@ -178,6 +178,8 @@ pub struct UiConfig {
     pub dock_opacity: f32,
     pub dock_always_on_top: bool,
     pub language: String,
+    /// 应用界面主题。
+    pub theme: ThemeMode,
     /// 设置中心侧边栏是否折叠（折叠后仅显示居中图标）。
     pub settings_sidebar_collapsed: bool,
 }
@@ -191,9 +193,18 @@ impl Default for UiConfig {
             dock_opacity: 0.95,
             dock_always_on_top: true,
             language: "zh-CN".to_string(),
+            theme: ThemeMode::Light,
             settings_sidebar_collapsed: false,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMode {
+    Dark,
+    #[default]
+    Light,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -372,17 +383,21 @@ impl AppConfig {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败: {e}"))?;
         }
-        let content =
-            toml::to_string_pretty(self).map_err(|e| format!("序列化配置失败: {e}"))?;
+        let content = toml::to_string_pretty(self).map_err(|e| format!("序列化配置失败: {e}"))?;
         fs::write(&path, content).map_err(|e| format!("写入配置文件失败: {e}"))?;
         Ok(())
     }
 
     pub fn generate_save_path(&self, format: Option<ImageFormatConfig>) -> PathBuf {
         let fmt = format.unwrap_or(self.save.default_format);
+        self.generate_output_path(fmt.extension())
+    }
+
+    /// 生成录制等非图片文件的输出路径，并按实际扩展名避开已有文件。
+    pub fn generate_output_path(&self, extension: &str) -> PathBuf {
         let now = Local::now();
         let date_str = now.format("%Y%m%d").to_string();
-        let time_str = now.format("%H%M%S_%3f").to_string();
+        let time_str = now.format("%H%M%S").to_string();
         let raw_name = self
             .save
             .filename_template
@@ -393,7 +408,43 @@ impl AppConfig {
         if dir.as_os_str().is_empty() {
             dir = PathBuf::from(".");
         }
-        dir.join(format!("{safe_name}.{}", fmt.extension()))
+        let extension = extension.trim_start_matches('.');
+        let candidate = dir.join(format!("{safe_name}.{extension}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+
+        // 多次保存落在同一秒时只对冲突项追加序号，避免让常规预览和文件名带毫秒噪声。
+        for sequence in 2_u32.. {
+            let candidate = dir.join(format!("{safe_name}_{sequence:02}.{extension}"));
+            if !candidate.exists() {
+                return candidate;
+            }
+        }
+
+        unreachable!("u32 文件名冲突序号耗尽")
+    }
+
+    /// 设置页使用固定时刻生成命名示例，避免毫秒时间戳随界面刷新跳动。
+    pub fn generate_save_preview_path(&self, format: Option<ImageFormatConfig>) -> PathBuf {
+        let fmt = format.unwrap_or(self.save.default_format);
+        let date_str = Local::now().format("%Y%m%d").to_string();
+        self.render_save_path(fmt.extension(), &date_str, "120000")
+    }
+
+    fn render_save_path(&self, extension: &str, date: &str, time: &str) -> PathBuf {
+        let raw_name = self
+            .save
+            .filename_template
+            .replace("{date}", date)
+            .replace("{time}", time);
+        let safe_name = sanitize_filename(&raw_name);
+        let dir = if self.save.default_dir.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            self.save.default_dir.clone()
+        };
+        dir.join(format!("{safe_name}.{}", extension.trim_start_matches('.')))
     }
 }
 
@@ -570,7 +621,8 @@ screen_record = "Ctrl+Shift+5"
         assert_eq!(cfg.hotkeys.screen_record, "Ctrl+Shift+5");
 
         // 缺省字段使用新默认，不应被迁移逻辑再次改动。
-        let (cfg, migrated) = AppConfig::parse_and_migrate("[hotkeys]\nregion_capture = \"Alt+A\"\n");
+        let (cfg, migrated) =
+            AppConfig::parse_and_migrate("[hotkeys]\nregion_capture = \"Alt+A\"\n");
         assert!(migrated);
         assert_eq!(cfg.hotkeys.region_capture, "F1");
         assert_eq!(cfg.hotkeys.fullscreen_capture, "F4");

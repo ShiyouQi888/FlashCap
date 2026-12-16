@@ -74,14 +74,12 @@ impl HistoryStore {
     }
 
     pub fn save_index(&self) -> Result<(), String> {
-        fs::create_dir_all(&self.root_dir)
-            .map_err(|e| format!("创建历史目录失败: {e}"))?;
+        fs::create_dir_all(&self.root_dir).map_err(|e| format!("创建历史目录失败: {e}"))?;
         let data = HistoryIndexFile {
             next_id: self.next_id,
             entries: self.entries.clone(),
         };
-        let text = toml::to_string_pretty(&data)
-            .map_err(|e| format!("序列化历史索引失败: {e}"))?;
+        let text = toml::to_string_pretty(&data).map_err(|e| format!("序列化历史索引失败: {e}"))?;
         fs::write(self.root_dir.join("history.toml"), text)
             .map_err(|e| format!("写入历史索引失败: {e}"))?;
         Ok(())
@@ -96,8 +94,7 @@ impl HistoryStore {
         if !cfg.enabled {
             return Ok(0);
         }
-        fs::create_dir_all(&self.root_dir)
-            .map_err(|e| format!("创建历史目录失败: {e}"))?;
+        fs::create_dir_all(&self.root_dir).map_err(|e| format!("创建历史目录失败: {e}"))?;
 
         let id = self.next_id;
         self.next_id += 1;

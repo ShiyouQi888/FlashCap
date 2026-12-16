@@ -6,9 +6,7 @@
 //! 等配套控件。
 
 use crate::ui::theme;
-use egui::{
-    Color32, CornerRadius, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2,
-};
+use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
@@ -75,17 +73,22 @@ struct Pen<'a> {
 
 impl<'a> Pen<'a> {
     fn pt(&self, x: f32, y: f32) -> Pos2 {
-        Pos2::new(self.origin.x + x * self.scale, self.origin.y + y * self.scale)
+        Pos2::new(
+            self.origin.x + x * self.scale,
+            self.origin.y + y * self.scale,
+        )
     }
     fn st(&self) -> Stroke {
         Stroke::new(self.w, self.color)
     }
     /// 圆角端点：在顶点补一个半径 = 线宽一半的实心圆，模拟 Material Symbols Rounded 的圆头线帽。
     fn dot(&self, x: f32, y: f32) {
-        self.p.circle_filled(self.pt(x, y), self.w * 0.5, self.color);
+        self.p
+            .circle_filled(self.pt(x, y), self.w * 0.5, self.color);
     }
     fn line(&self, x0: f32, y0: f32, x1: f32, y1: f32) {
-        self.p.line_segment([self.pt(x0, y0), self.pt(x1, y1)], self.st());
+        self.p
+            .line_segment([self.pt(x0, y0), self.pt(x1, y1)], self.st());
         self.dot(x0, y0);
         self.dot(x1, y1);
     }
@@ -137,7 +140,8 @@ impl<'a> Pen<'a> {
     }
     fn rect_fill(&self, x0: f32, y0: f32, x1: f32, y1: f32, r: f32) {
         let rect = Rect::from_min_max(self.pt(x0, y0), self.pt(x1, y1));
-        self.p.rect_filled(rect, CornerRadius::same(r as u8), self.color);
+        self.p
+            .rect_filled(rect, CornerRadius::same(r as u8), self.color);
     }
 }
 
@@ -147,10 +151,7 @@ pub fn draw_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32, stro
     if side <= 1.0 {
         return;
     }
-    let origin = Pos2::new(
-        rect.center().x - side * 0.5,
-        rect.center().y - side * 0.5,
-    );
+    let origin = Pos2::new(rect.center().x - side * 0.5, rect.center().y - side * 0.5);
     let pen = Pen {
         p: painter,
         origin,
@@ -204,7 +205,12 @@ pub fn draw_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32, stro
             for i in 0..8 {
                 let a = (i as f32) * std::f32::consts::TAU / 8.0;
                 let (s, c) = a.sin_cos();
-                pen.line(12.0 + 5.6 * c, 12.0 + 5.6 * s, 12.0 + 8.8 * c, 12.0 + 8.8 * s);
+                pen.line(
+                    12.0 + 5.6 * c,
+                    12.0 + 5.6 * s,
+                    12.0 + 8.8 * c,
+                    12.0 + 8.8 * s,
+                );
             }
         }
         Icon::Collapse => {
@@ -220,7 +226,14 @@ pub fn draw_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32, stro
             pen.line(18.0, 6.0, 6.0, 18.0);
         }
         Icon::Grip => {
-            for (x, y) in [(8.0, 6.0), (16.0, 6.0), (8.0, 12.0), (16.0, 12.0), (8.0, 18.0), (16.0, 18.0)] {
+            for (x, y) in [
+                (8.0, 6.0),
+                (16.0, 6.0),
+                (8.0, 12.0),
+                (16.0, 12.0),
+                (8.0, 18.0),
+                (16.0, 18.0),
+            ] {
                 pen.circle(x, y, 1.4, true);
             }
         }
@@ -294,7 +307,13 @@ pub fn draw_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32, stro
         }
         Icon::Save => {
             // Material save：切角软盘轮廓 + 顶部标签槽 + 底部标签线
-            pen.closed(&[(5.2, 4.0), (15.4, 4.0), (19.0, 7.6), (19.0, 19.6), (5.2, 19.6)]);
+            pen.closed(&[
+                (5.2, 4.0),
+                (15.4, 4.0),
+                (19.0, 7.6),
+                (19.0, 19.6),
+                (5.2, 19.6),
+            ]);
             pen.poly(&[(8.2, 4.0), (8.2, 8.8), (14.8, 8.8), (14.8, 4.0)]);
             pen.poly(&[(8.2, 15.4), (16.0, 15.4)]);
         }
@@ -323,7 +342,13 @@ pub fn draw_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32, stro
             pen.circle(12.0, 17.0, 1.1, true);
         }
         Icon::Edit => {
-            pen.closed(&[(16.0, 4.0), (20.0, 8.0), (8.0, 20.0), (4.0, 20.0), (4.0, 16.0)]);
+            pen.closed(&[
+                (16.0, 4.0),
+                (20.0, 8.0),
+                (8.0, 20.0),
+                (4.0, 20.0),
+                (4.0, 16.0),
+            ]);
             pen.line(14.0, 6.0, 18.0, 10.0);
         }
         Icon::Pause => {
@@ -495,39 +520,44 @@ pub fn icon_button_enabled(
         let pressed = resp.is_pointer_button_down_on();
         let focused = resp.has_focus();
         let ui_enabled = ui.is_enabled();
-        let cr = CornerRadius::same(7);
+        let cr = CornerRadius::same(theme::RADIUS_CONTROL);
         let p = ui.painter();
         if active {
-            p.rect_filled(rect, cr, theme::ACCENT_SOFT);
+            p.rect_filled(rect, cr, theme::palette().accent_soft);
             p.rect_stroke(
                 rect,
                 cr,
-                Stroke::new(1.0, theme::ACCENT_BORDER),
+                Stroke::new(2.0, theme::palette().accent_focus),
                 egui::StrokeKind::Inside,
             );
         } else if pressed && ui_enabled {
-            p.rect_filled(rect, cr, theme::BG_PRESSED);
+            p.rect_filled(rect, cr, theme::palette().bg_pressed);
         } else if hovered && ui_enabled {
-            p.rect_filled(rect, cr, theme::BG_HOVER);
+            p.rect_filled(rect, cr, theme::palette().bg_hover);
         }
         if focused {
             p.rect_stroke(
                 rect,
                 cr,
-                Stroke::new(1.0, theme::ACCENT_BORDER),
+                Stroke::new(2.0, theme::palette().accent_focus),
                 egui::StrokeKind::Inside,
             );
         }
         let color = if !ui_enabled {
-            theme::TEXT_FAINT
+            theme::palette().text_faint
         } else if active {
-            theme::ACCENT_HOVER
+            theme::palette().accent_hover
         } else if hovered {
-            theme::TEXT
+            theme::palette().text
         } else {
-            theme::TEXT_DIM
+            theme::palette().text_dim
         };
-        let ic = Rect::from_center_size(rect.center(), Vec2::splat(size * 0.58));
+        let icon_size = if size >= 32.0 {
+            theme::ICON_20
+        } else {
+            theme::ICON_16
+        };
+        let ic = Rect::from_center_size(rect.center(), Vec2::splat(icon_size));
         draw_icon(p, ic, icon, color, 1.7);
         resp
     })
@@ -551,10 +581,29 @@ pub fn primary_icon_button(ui: &mut Ui, icon: Icon, tooltip: &str) -> Response {
     let size = 30.0_f32;
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let hovered = resp.hovered();
-    let cr = CornerRadius::same(7);
+    let pressed = resp.is_pointer_button_down_on();
+    let cr = CornerRadius::same(theme::RADIUS_CONTROL);
     let p = ui.painter();
-    p.rect_filled(rect, cr, if hovered { theme::ACCENT_HOVER } else { theme::ACCENT });
-    let ic = Rect::from_center_size(rect.center(), Vec2::splat(size * 0.58));
+    p.rect_filled(
+        rect,
+        cr,
+        if pressed {
+            theme::palette().accent
+        } else if hovered {
+            theme::palette().accent_action_hover
+        } else {
+            theme::palette().accent
+        },
+    );
+    if resp.has_focus() {
+        p.rect_stroke(
+            rect.shrink(1.0),
+            cr,
+            Stroke::new(2.0, theme::palette().accent_focus),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let ic = Rect::from_center_size(rect.center(), Vec2::splat(theme::ICON_20));
     draw_icon(p, ic, icon, Color32::WHITE, 1.8);
     resp.on_hover_text(tooltip)
 }
@@ -588,37 +637,41 @@ fn icon_text_button_impl(
     height: f32,
 ) -> Response {
     let font = egui::FontId::proportional(13.0);
-    let base_color = if primary { Color32::WHITE } else { theme::TEXT };
+    let base_color = if primary {
+        Color32::WHITE
+    } else {
+        theme::palette().text
+    };
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font, base_color);
     let pad_x = 10.0;
-    let icon_w = 16.0;
+    let icon_w = theme::ICON_16;
     let gap = 6.0;
     let content_w = icon_w + gap + galley.size().x;
     let w = width.unwrap_or(pad_x * 2.0 + content_w);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, height), Sense::click());
     let hovered = resp.hovered();
     let pressed = resp.is_pointer_button_down_on();
-    let cr = CornerRadius::same(7);
+    let cr = CornerRadius::same(theme::RADIUS_CONTROL);
 
     let (fill, fg) = if primary {
         (
             if pressed {
-                theme::ACCENT
+                theme::palette().accent
             } else if hovered {
-                theme::ACCENT_HOVER
+                theme::palette().accent_action_hover
             } else {
-                theme::ACCENT
+                theme::palette().accent
             },
             Color32::WHITE,
         )
     } else if pressed {
-        (theme::BG_PRESSED, theme::TEXT)
+        (theme::palette().bg_pressed, theme::palette().text)
     } else if hovered {
-        (theme::BG_HOVER, theme::TEXT)
+        (theme::palette().bg_hover, theme::palette().text)
     } else {
-        (theme::BG_CARD, theme::TEXT)
+        (theme::palette().bg_card, theme::palette().text)
     };
 
     let p = ui.painter();
@@ -627,7 +680,7 @@ fn icon_text_button_impl(
         p.rect_stroke(
             rect,
             cr,
-            Stroke::new(1.0, theme::BORDER_SOFT),
+            Stroke::new(1.0, theme::palette().border_soft),
             egui::StrokeKind::Inside,
         );
     }
@@ -636,11 +689,11 @@ fn icon_text_button_impl(
             rect,
             cr,
             Stroke::new(
-                1.5,
+                2.0,
                 if primary {
-                    Color32::from_rgb(219, 234, 254)
+                    theme::palette().accent_focus
                 } else {
-                    theme::ACCENT_HOVER
+                    theme::palette().accent_focus
                 },
             ),
             egui::StrokeKind::Inside,
@@ -669,23 +722,31 @@ pub fn danger_icon_text_button(ui: &mut Ui, icon: Icon, label: &str) -> Response
         .painter()
         .layout_no_wrap(label.to_owned(), font, Color32::WHITE);
     let pad_x = 10.0;
-    let icon_w = 16.0;
+    let icon_w = theme::ICON_16;
     let gap = 6.0;
     let height = 30.0;
     let w = pad_x * 2.0 + icon_w + gap + galley.size().x;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, height), Sense::click());
     let hovered = resp.hovered();
     let pressed = resp.is_pointer_button_down_on();
-    let cr = CornerRadius::same(7);
+    let cr = CornerRadius::same(theme::RADIUS_CONTROL);
     let fill = if pressed {
-        Color32::from_rgb(185, 28, 28)
+        theme::palette().danger_action
     } else if hovered {
-        Color32::from_rgb(248, 113, 113)
+        theme::palette().danger_action_hover
     } else {
-        theme::DANGER
+        theme::palette().danger_action
     };
     let p = ui.painter();
     p.rect_filled(rect, cr, fill);
+    if resp.has_focus() {
+        p.rect_stroke(
+            rect.shrink(1.0),
+            cr,
+            Stroke::new(2.0, theme::palette().accent_focus),
+            egui::StrokeKind::Inside,
+        );
+    }
     let icon_rect = Rect::from_center_size(
         Pos2::new(rect.min.x + pad_x + icon_w / 2.0, rect.center().y),
         Vec2::splat(icon_w),

@@ -224,10 +224,7 @@ pub fn render_ocr_window(ctx: &egui::Context, state: &mut OcrWindowState) -> Opt
     state.selected_lines.retain(|&i| i < ocr_total);
     if state.selected_lines.is_empty() {
         state.selection_anchor = None;
-    } else if state
-        .selection_anchor
-        .is_some_and(|a| a >= ocr_total)
-    {
+    } else if state.selection_anchor.is_some_and(|a| a >= ocr_total) {
         state.selection_anchor = None;
     }
 
@@ -284,7 +281,7 @@ pub fn render_ocr_window(ctx: &egui::Context, state: &mut OcrWindowState) -> Opt
         }
 
         let panel_frame = Frame::NONE
-            .fill(theme::BG_PANEL)
+            .fill(theme::palette().bg_panel)
             .inner_margin(Margin::same(0));
         egui::CentralPanel::default()
             .frame(panel_frame)
@@ -292,7 +289,7 @@ pub fn render_ocr_window(ctx: &egui::Context, state: &mut OcrWindowState) -> Opt
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
 
                 header(ui, state, &mut should_close);
-                hrule(ui, theme::BORDER_SOFT);
+                hrule(ui, theme::palette().border_soft);
 
                 // 先为底部操作栏预留高度，再分配主体，保证按钮区始终贴底可见。
                 let body_h = (ui.available_height() - FOOTER_OUTER_H).max(0.0);
@@ -302,7 +299,7 @@ pub fn render_ocr_window(ctx: &egui::Context, state: &mut OcrWindowState) -> Opt
                     |ui| body(ui, state, &vp_ctx, &mut action),
                 );
 
-                hrule(ui, theme::BORDER_SOFT);
+                hrule(ui, theme::palette().border_soft);
                 footer(ui, state, &vp_ctx, &mut action, &mut should_close);
             });
 
@@ -426,7 +423,7 @@ fn body(
 
 fn header(ui: &mut Ui, state: &OcrWindowState, should_close: &mut bool) {
     Frame::NONE
-        .fill(theme::BG_PANEL)
+        .fill(theme::palette().bg_panel)
         .inner_margin(Margin::symmetric(PAD_X as i8, HEADER_PAD_Y as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -434,19 +431,22 @@ fn header(ui: &mut Ui, state: &OcrWindowState, should_close: &mut bool) {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
 
                 let (badge, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
-                ui.painter()
-                    .rect_filled(badge, CornerRadius::same(11), theme::ACCENT_SOFT);
+                ui.painter().rect_filled(
+                    badge,
+                    CornerRadius::same(11),
+                    theme::palette().accent_soft,
+                );
                 ui.painter().rect_stroke(
                     badge,
                     CornerRadius::same(11),
-                    Stroke::new(1.0, theme::ACCENT_BORDER),
+                    Stroke::new(1.0, theme::palette().accent_border),
                     StrokeKind::Inside,
                 );
                 draw_icon(
                     ui.painter(),
                     Rect::from_center_size(badge.center(), Vec2::splat(22.0)),
                     Icon::Ocr,
-                    theme::ACCENT_HOVER,
+                    theme::palette().accent_hover,
                     2.0,
                 );
                 ui.add_space(11.0);
@@ -457,12 +457,12 @@ fn header(ui: &mut Ui, state: &OcrWindowState, should_close: &mut bool) {
                         RichText::new("文字识别")
                             .size(20.0)
                             .strong()
-                            .color(theme::TEXT),
+                            .color(theme::palette().text),
                     );
                     ui.label(
                         RichText::new("本地离线识别 · 图片与文本不会上传")
                             .size(11.5)
-                            .color(theme::TEXT_MUTED),
+                            .color(theme::palette().text_muted),
                     );
                 });
 
@@ -493,19 +493,29 @@ fn status_pill(ui: &mut Ui, state: &OcrWindowState) -> Response {
             true,
             Icon::Refresh,
             "识别中".to_string(),
-            theme::ACCENT_HOVER,
+            theme::palette().accent_hover,
         )
     } else if state.error.is_some() {
-        (false, Icon::Warning, "识别失败".to_string(), theme::DANGER)
+        (
+            false,
+            Icon::Warning,
+            "识别失败".to_string(),
+            theme::palette().danger,
+        )
     } else if let Some(res) = &state.result {
         (
             false,
             Icon::Check,
             format!("已识别 {} 行", res.lines.len()),
-            theme::SUCCESS,
+            theme::palette().success,
         )
     } else {
-        (false, Icon::Ocr, "等待识别".to_string(), theme::TEXT_DIM)
+        (
+            false,
+            Icon::Ocr,
+            "等待识别".to_string(),
+            theme::palette().text_dim,
+        )
     };
 
     let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 26);
@@ -534,8 +544,8 @@ fn status_pill(ui: &mut Ui, state: &OcrWindowState) -> Response {
 
 fn language_bar(ui: &mut Ui, state: &mut OcrWindowState, vp_ctx: &egui::Context) {
     Frame::NONE
-        .fill(theme::BG_SURFACE)
-        .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
+        .fill(theme::palette().bg_surface)
+        .stroke(Stroke::new(1.0, theme::palette().border_soft))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::symmetric(12, 7))
         .show(ui, |ui| {
@@ -545,7 +555,7 @@ fn language_bar(ui: &mut Ui, state: &mut OcrWindowState, vp_ctx: &egui::Context)
                 ui.label(
                     RichText::new("识别语言")
                         .size(11.5)
-                        .color(theme::TEXT_MUTED),
+                        .color(theme::palette().text_muted),
                 );
 
                 let current_label = state
@@ -556,7 +566,11 @@ fn language_bar(ui: &mut Ui, state: &mut OcrWindowState, vp_ctx: &egui::Context)
                     .unwrap_or_else(|| state.language.clone());
                 let mut lang_changed = false;
                 egui::ComboBox::from_id_salt("ocr_lang_combo")
-                    .selected_text(RichText::new(current_label).size(12.5).color(theme::TEXT))
+                    .selected_text(
+                        RichText::new(current_label)
+                            .size(12.5)
+                            .color(theme::palette().text),
+                    )
                     .width(176.0)
                     .height(240.0)
                     .show_ui(ui, |ui| {
@@ -596,7 +610,7 @@ fn language_bar(ui: &mut Ui, state: &mut OcrWindowState, vp_ctx: &egui::Context)
                         Label::new(
                             RichText::new("切换语言后自动重新识别")
                                 .size(10.8)
-                                .color(theme::TEXT_FAINT),
+                                .color(theme::palette().text_faint),
                         )
                         .truncate(),
                     );
@@ -607,8 +621,8 @@ fn language_bar(ui: &mut Ui, state: &mut OcrWindowState, vp_ctx: &egui::Context)
 
 fn error_banner(ui: &mut Ui, state: &OcrWindowState) {
     let err = state.error.clone().unwrap_or_default();
-    let fill = blend_color(theme::BG_SURFACE, theme::DANGER, 0.08);
-    let border = blend_color(theme::BORDER_SOFT, theme::DANGER, 0.38);
+    let fill = blend_color(theme::palette().bg_surface, theme::palette().danger, 0.08);
+    let border = blend_color(theme::palette().border_soft, theme::palette().danger, 0.38);
     Frame::NONE
         .fill(fill)
         .stroke(Stroke::new(1.0, border))
@@ -622,26 +636,30 @@ fn error_banner(ui: &mut Ui, state: &OcrWindowState) {
                 ui.painter().rect_filled(
                     badge,
                     CornerRadius::same(6),
-                    blend_color(theme::BG_SURFACE, theme::DANGER, 0.18),
+                    blend_color(theme::palette().bg_surface, theme::palette().danger, 0.18),
                 );
                 draw_icon(
                     ui.painter(),
                     Rect::from_center_size(badge.center(), Vec2::splat(14.0)),
                     Icon::Warning,
-                    theme::DANGER,
+                    theme::palette().danger,
                     1.8,
                 );
                 ui.label(
                     RichText::new("识别失败")
                         .size(12.2)
                         .strong()
-                        .color(theme::TEXT),
+                        .color(theme::palette().text),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let _ = ui
                         .add(
-                            Label::new(RichText::new(&err).size(11.4).color(theme::TEXT_DIM))
-                                .truncate(),
+                            Label::new(
+                                RichText::new(&err)
+                                    .size(11.4)
+                                    .color(theme::palette().text_dim),
+                            )
+                            .truncate(),
                         )
                         .on_hover_text(err.as_str());
                 });
@@ -664,8 +682,8 @@ fn result_card(
     let inner_h = (card_h - CARD_PAD * 2.0).max(80.0);
 
     Frame::NONE
-        .fill(theme::BG_SURFACE)
-        .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
+        .fill(theme::palette().bg_surface)
+        .stroke(Stroke::new(1.0, theme::palette().border_soft))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::same(CARD_PAD as i8))
         .show(ui, |ui| {
@@ -680,12 +698,12 @@ fn result_card(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 0.0);
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-                draw_icon(ui.painter(), r, Icon::Edit, theme::ACCENT_HOVER, 1.8);
+                draw_icon(ui.painter(), r, Icon::Edit, theme::palette().accent_hover, 1.8);
                 ui.label(
                     RichText::new("识别结果")
                         .size(13.2)
                         .strong()
-                        .color(theme::TEXT),
+                        .color(theme::palette().text),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let has_text = !state.editable_text.trim().is_empty();
@@ -737,7 +755,7 @@ fn result_card(
                 };
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add(
-                        Label::new(RichText::new(hint).size(10.6).color(theme::TEXT_FAINT))
+                        Label::new(RichText::new(hint).size(10.6).color(theme::palette().text_faint))
                             .truncate(),
                     );
                 });
@@ -757,7 +775,7 @@ fn result_card(
                             ui,
                             body_h,
                             Icon::Warning,
-                            theme::DANGER,
+                            theme::palette().danger,
                             "本次未获得识别结果",
                             "可点击上方「重新识别」重试，或在 Windows 设置中检查对应的 OCR 语言包。",
                         );
@@ -809,11 +827,11 @@ fn view_tabs(ui: &mut Ui, line_view: &mut bool, line_count: usize) -> bool {
     let (_, track_rect) = ui.allocate_space(Vec2::new(total_w, track_h));
     {
         let p = ui.painter();
-        p.rect_filled(track_rect, CornerRadius::same(9), theme::BG_INSET);
+        p.rect_filled(track_rect, CornerRadius::same(9), theme::palette().bg_inset);
         p.rect_stroke(
             track_rect,
             CornerRadius::same(9),
-            Stroke::new(1.0, theme::BORDER_SOFT),
+            Stroke::new(1.0, theme::palette().border_soft),
             StrokeKind::Inside,
         );
     }
@@ -834,30 +852,34 @@ fn view_tabs(ui: &mut Ui, line_view: &mut bool, line_count: usize) -> bool {
         {
             let p = ui.painter();
             if selected {
-                p.rect_filled(seg_rect, CornerRadius::same(7), theme::ACCENT_SOFT);
+                p.rect_filled(
+                    seg_rect,
+                    CornerRadius::same(7),
+                    theme::palette().accent_soft,
+                );
                 p.rect_stroke(
                     seg_rect,
                     CornerRadius::same(7),
-                    Stroke::new(1.0, theme::ACCENT_BORDER),
+                    Stroke::new(1.0, theme::palette().accent_border),
                     StrokeKind::Inside,
                 );
             } else if resp.hovered() {
-                p.rect_filled(seg_rect, CornerRadius::same(7), theme::BG_HOVER);
+                p.rect_filled(seg_rect, CornerRadius::same(7), theme::palette().bg_hover);
             }
             if resp.has_focus() {
                 p.rect_stroke(
                     seg_rect,
                     CornerRadius::same(7),
-                    Stroke::new(1.0, theme::ACCENT_HOVER),
+                    Stroke::new(2.0, theme::palette().accent_focus),
                     StrokeKind::Inside,
                 );
             }
             let fg = if selected {
-                theme::ACCENT_HOVER
+                theme::palette().accent_hover
             } else if resp.hovered() {
-                theme::TEXT
+                theme::palette().text
             } else {
-                theme::TEXT_DIM
+                theme::palette().text_dim
             };
             let galley = p.layout_no_wrap(label.clone(), font.clone(), fg);
             let content_w = icon_size + gap + galley.size().x;
@@ -889,32 +911,36 @@ fn loading_state(ui: &mut Ui, body_h: f32, had_lines: usize) {
     let top = ((body_h - 96.0) * 0.5).clamp(6.0, 72.0);
     ui.add_space(top);
     ui.vertical_centered(|ui| {
-        ui.add(egui::Spinner::new().size(26.0).color(theme::ACCENT_HOVER));
+        ui.add(
+            egui::Spinner::new()
+                .size(26.0)
+                .color(theme::palette().accent_hover),
+        );
         ui.add_space(10.0);
         ui.label(
             RichText::new("正在本地识别文本…")
                 .size(13.2)
                 .strong()
-                .color(theme::TEXT),
+                .color(theme::palette().text),
         );
         ui.add_space(4.0);
         if had_lines > 0 {
             ui.label(
                 RichText::new("正在重新识别，完成后将更新为当前语言的结果")
                     .size(11.3)
-                    .color(theme::TEXT_DIM),
+                    .color(theme::palette().text_dim),
             );
             ui.add_space(2.0);
             ui.label(
                 RichText::new("识别期间暂不可复制，请稍候")
                     .size(10.8)
-                    .color(theme::TEXT_MUTED),
+                    .color(theme::palette().text_muted),
             );
         } else {
             ui.label(
                 RichText::new("调用 Windows.Media.Ocr，首次识别可能需要几秒")
                     .size(11.3)
-                    .color(theme::TEXT_DIM),
+                    .color(theme::palette().text_dim),
             );
         }
     });
@@ -928,7 +954,7 @@ fn empty_state(ui: &mut Ui, body_h: f32, icon: Icon, tone: Color32, title: &str,
         ui.painter().rect_filled(
             badge,
             CornerRadius::same(12),
-            blend_color(theme::BG_SURFACE, tone, 0.14),
+            blend_color(theme::palette().bg_surface, tone, 0.14),
         );
         draw_icon(
             ui.painter(),
@@ -938,9 +964,21 @@ fn empty_state(ui: &mut Ui, body_h: f32, icon: Icon, tone: Color32, title: &str,
             1.9,
         );
         ui.add_space(10.0);
-        ui.label(RichText::new(title).size(13.0).strong().color(theme::TEXT));
+        ui.label(
+            RichText::new(title)
+                .size(13.0)
+                .strong()
+                .color(theme::palette().text),
+        );
         ui.add_space(4.0);
-        ui.add(Label::new(RichText::new(hint).size(11.3).color(theme::TEXT_DIM)).wrap());
+        ui.add(
+            Label::new(
+                RichText::new(hint)
+                    .size(11.3)
+                    .color(theme::palette().text_dim),
+            )
+            .wrap(),
+        );
     });
 }
 
@@ -953,8 +991,8 @@ fn editor_area(ui: &mut Ui, state: &mut OcrWindowState, body_h: f32) {
 
     let mut text_changed = false;
     let frame_out = Frame::NONE
-        .fill(theme::BG_INSET)
-        .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
+        .fill(theme::palette().bg_inset)
+        .stroke(Stroke::new(1.0, theme::palette().border_soft))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
@@ -970,7 +1008,7 @@ fn editor_area(ui: &mut Ui, state: &mut OcrWindowState, body_h: f32) {
                             .id_salt("ocr_edit")
                             .frame(Frame::NONE)
                             .font(FontId::monospace(13.0))
-                            .text_color(theme::TEXT)
+                            .text_color(theme::palette().text)
                             .hint_text(hint)
                             .margin(Margin::symmetric(0, 0)),
                     );
@@ -991,7 +1029,7 @@ fn editor_area(ui: &mut Ui, state: &mut OcrWindowState, body_h: f32) {
         ui.painter().rect_stroke(
             frame_out.response.rect,
             CornerRadius::same(8),
-            Stroke::new(1.0, theme::ACCENT_BORDER),
+            Stroke::new(1.0, theme::palette().accent_border),
             StrokeKind::Inside,
         );
     }
@@ -1020,7 +1058,7 @@ fn line_list(
             ui,
             body_h,
             Icon::Ocr,
-            theme::TEXT_MUTED,
+            theme::palette().text_muted,
             "暂无逐行结果",
             "识别完成后可在此逐行查看与复制；也可在「文本编辑」中直接编辑。",
         );
@@ -1055,7 +1093,11 @@ fn line_list(
                             .selection_anchor
                             .or_else(|| state.selected_lines.first().copied())
                             .unwrap_or(i);
-                        let (lo, hi) = if anchor <= i { (anchor, i) } else { (i, anchor) };
+                        let (lo, hi) = if anchor <= i {
+                            (anchor, i)
+                        } else {
+                            (i, anchor)
+                        };
                         state.selected_lines = (lo..=hi).collect();
                     } else if modifiers.command || modifiers.ctrl {
                         if let Some(pos) = state.selected_lines.iter().position(|&x| x == i) {
@@ -1129,19 +1171,19 @@ fn line_row(
     {
         let p = ui.painter();
         let bg = if selected {
-            theme::ACCENT_SOFT
+            theme::palette().accent_soft
         } else if hovered {
-            theme::BG_SURFACE_HOVER
+            theme::palette().bg_surface_hover
         } else {
-            theme::BG_INSET
+            theme::palette().bg_inset
         };
         p.rect_filled(rect, CornerRadius::same(8), bg);
         let stroke_color = if selected {
-            theme::ACCENT_BORDER
+            theme::palette().accent_border
         } else if hovered {
-            theme::BORDER
+            theme::palette().border
         } else {
-            theme::BORDER_SOFT
+            theme::palette().border_soft
         };
         p.rect_stroke(
             rect,
@@ -1153,7 +1195,7 @@ fn line_row(
             p.rect_stroke(
                 rect,
                 CornerRadius::same(8),
-                Stroke::new(1.0, theme::ACCENT_HOVER),
+                Stroke::new(2.0, theme::palette().accent_focus),
                 StrokeKind::Inside,
             );
         }
@@ -1167,23 +1209,23 @@ fn line_row(
             badge_rect,
             CornerRadius::same(6),
             if selected {
-                theme::ACCENT
+                theme::palette().accent
             } else {
-                theme::BG_CARD
+                theme::palette().bg_card
             },
         );
         if !selected {
             p.rect_stroke(
                 badge_rect,
                 CornerRadius::same(6),
-                Stroke::new(1.0, theme::BORDER_SOFT),
+                Stroke::new(1.0, theme::palette().border_soft),
                 StrokeKind::Inside,
             );
         }
         let badge_fg = if selected {
             Color32::WHITE
         } else {
-            theme::TEXT_DIM
+            theme::palette().text_dim
         };
         let badge_galley = p.layout_no_wrap(
             format!("{:02}", index + 1),
@@ -1204,9 +1246,9 @@ fn line_row(
         let text_right = copy_rect.left() - 8.0;
         let max_w = (text_right - text_left).max(20.0);
         let (txt_color, txt_string) = if text.is_empty() {
-            (theme::TEXT_FAINT, "（空行）".to_string())
+            (theme::palette().text_faint, "（空行）".to_string())
         } else {
-            (theme::TEXT, text.to_string())
+            (theme::palette().text, text.to_string())
         };
         let job = trunc_job(&txt_string, FontId::proportional(12.8), txt_color, max_w);
         let galley = p.layout_job(job);
@@ -1219,19 +1261,19 @@ fn line_row(
         // 复制按钮
         let copy_hover = copy_enabled && copy_resp.hovered();
         let copy_fill = if copied {
-            blend_color(theme::BG_CARD, theme::SUCCESS, 0.24)
+            blend_color(theme::palette().bg_card, theme::palette().success, 0.24)
         } else if copy_hover {
-            theme::BG_HOVER
+            theme::palette().bg_hover
         } else {
-            theme::BG_CARD
+            theme::palette().bg_card
         };
         p.rect_filled(copy_rect, CornerRadius::same(6), copy_fill);
         let copy_stroke = if copied {
-            blend_color(theme::BORDER_SOFT, theme::SUCCESS, 0.45)
+            blend_color(theme::palette().border_soft, theme::palette().success, 0.45)
         } else if copy_hover {
-            theme::BORDER
+            theme::palette().border
         } else {
-            theme::BORDER_SOFT
+            theme::palette().border_soft
         };
         p.rect_stroke(
             copy_rect,
@@ -1243,18 +1285,18 @@ fn line_row(
             p.rect_stroke(
                 copy_rect,
                 CornerRadius::same(6),
-                Stroke::new(1.0, theme::ACCENT_HOVER),
+                Stroke::new(2.0, theme::palette().accent_focus),
                 StrokeKind::Inside,
             );
         }
         let (copy_icon, copy_color) = if copied {
-            (Icon::Check, theme::SUCCESS)
+            (Icon::Check, theme::palette().success)
         } else if !copy_enabled {
-            (Icon::Copy, theme::TEXT_FAINT)
+            (Icon::Copy, theme::palette().text_faint)
         } else if copy_hover {
-            (Icon::Copy, theme::TEXT)
+            (Icon::Copy, theme::palette().text)
         } else {
-            (Icon::Copy, theme::TEXT_DIM)
+            (Icon::Copy, theme::palette().text_dim)
         };
         draw_icon(
             p,
@@ -1300,8 +1342,8 @@ fn preview_card(
     let inner_h = (card_h - CARD_PAD * 2.0).max(80.0);
 
     Frame::NONE
-        .fill(theme::BG_SURFACE)
-        .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
+        .fill(theme::palette().bg_surface)
+        .stroke(Stroke::new(1.0, theme::palette().border_soft))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::same(CARD_PAD as i8))
         .show(ui, |ui| {
@@ -1340,12 +1382,18 @@ fn preview_card(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 0.0);
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-                draw_icon(ui.painter(), r, Icon::Image, theme::ACCENT_HOVER, 1.8);
+                draw_icon(
+                    ui.painter(),
+                    r,
+                    Icon::Image,
+                    theme::palette().accent_hover,
+                    1.8,
+                );
                 ui.label(
                     RichText::new("原图预览")
                         .size(13.2)
                         .strong()
-                        .color(theme::TEXT),
+                        .color(theme::palette().text),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let meta = match (img_dims, state.is_loading, state.result.is_some()) {
@@ -1364,46 +1412,46 @@ fn preview_card(
             let (hint, hint_color, dot_color) = if state.is_loading {
                 (
                     "正在识别，绿框将在完成后更新".to_string(),
-                    theme::TEXT_MUTED,
-                    theme::TEXT_FAINT,
+                    theme::palette().text_muted,
+                    theme::palette().text_faint,
                 )
             } else if state.result.is_some() {
                 if ocr_line_count == 0 {
                     (
                         "未检测到文本行，可尝试重新识别或切换语言".to_string(),
-                        theme::TEXT_MUTED,
-                        theme::WARNING,
+                        theme::palette().text_muted,
+                        theme::palette().warning,
                     )
                 } else if selected_count > 0 {
                     (
                         format!("已选 {selected_count} 行 · 可复制或继续点选"),
-                        theme::TEXT_DIM,
-                        theme::ACCENT_HOVER,
+                        theme::palette().text_dim,
+                        theme::palette().accent_hover,
                     )
                 } else if map_ok {
                     (
                         "点选绿框可复制 · Ctrl/Shift 多选 · 双击复制".to_string(),
-                        theme::TEXT_MUTED,
+                        theme::palette().text_muted,
                         BOX_GREEN,
                     )
                 } else {
                     (
                         "已编辑：行数变化，仍可点选原图复制".to_string(),
-                        theme::WARNING,
-                        theme::WARNING,
+                        theme::palette().warning,
+                        theme::palette().warning,
                     )
                 }
             } else if state.error.is_some() {
                 (
                     "识别失败，暂无文本行框".to_string(),
-                    theme::TEXT_MUTED,
-                    theme::DANGER,
+                    theme::palette().text_muted,
+                    theme::palette().danger,
                 )
             } else {
                 (
                     "识别完成后将在原图上标记文本行".to_string(),
-                    theme::TEXT_MUTED,
-                    theme::TEXT_FAINT,
+                    theme::palette().text_muted,
+                    theme::palette().text_faint,
                 )
             };
             ui.horizontal(|ui| {
@@ -1422,8 +1470,8 @@ fn preview_card(
                 Layout::top_down(Align::Min),
                 |ui| {
                     Frame::NONE
-                        .fill(theme::BG_INSET)
-                        .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
+                        .fill(theme::palette().bg_inset)
+                        .stroke(Stroke::new(1.0, theme::palette().border_soft))
                         .corner_radius(CornerRadius::same(8))
                         .inner_margin(Margin::same(8))
                         .show(ui, |ui| {
@@ -1441,7 +1489,7 @@ fn preview_card(
                                     Align2::CENTER_CENTER,
                                     "暂无原图",
                                     FontId::proportional(12.0),
-                                    theme::TEXT_MUTED,
+                                    theme::palette().text_muted,
                                 );
                                 return;
                             };
@@ -1471,7 +1519,7 @@ fn preview_card(
                             painter.rect_stroke(
                                 img_rect,
                                 CornerRadius::same(2),
-                                Stroke::new(1.0, theme::BORDER),
+                                Stroke::new(1.0, theme::palette().border),
                                 StrokeKind::Outside,
                             );
 
@@ -1553,8 +1601,8 @@ fn preview_card(
                                     rect,
                                     r,
                                     i,
-                                    Color32::from_rgba_unmultiplied(96, 165, 250, 56),
-                                    theme::ACCENT_HOVER,
+                                    Color32::from_rgba_unmultiplied(91, 90, 216, 56),
+                                    theme::palette().accent_hover,
                                     Color32::WHITE,
                                 );
                             }
@@ -1582,8 +1630,11 @@ fn preview_card(
                                             .selection_anchor
                                             .or_else(|| state.selected_lines.first().copied())
                                             .unwrap_or(i);
-                                        let (lo, hi) =
-                                            if anchor <= i { (anchor, i) } else { (i, anchor) };
+                                        let (lo, hi) = if anchor <= i {
+                                            (anchor, i)
+                                        } else {
+                                            (i, anchor)
+                                        };
                                         state.selected_lines = (lo..=hi).collect();
                                         state.selection_anchor = Some(anchor);
                                     } else if modifiers.command || modifiers.ctrl {
@@ -1672,9 +1723,7 @@ fn preview_card(
 
                             // 选区操作条：已选 N 行 + 复制 + 清除
                             if !state.selected_lines.is_empty() {
-                                preview_selection_bar(
-                                    ui, &painter, rect, state, vp_ctx, action,
-                                );
+                                preview_selection_bar(ui, &painter, rect, state, vp_ctx, action);
                             }
                         });
                 },
@@ -1699,8 +1748,11 @@ fn paint_box_highlight(
         Stroke::new(2.2, stroke_color),
         StrokeKind::Outside,
     );
-    let badge_galley =
-        painter.layout_no_wrap(format!("{}", index + 1), FontId::proportional(10.0), badge_fg);
+    let badge_galley = painter.layout_no_wrap(
+        format!("{}", index + 1),
+        FontId::proportional(10.0),
+        badge_fg,
+    );
     let bw = badge_galley.size().x + 8.0;
     let bh = 16.0;
     let bx = r.left().clamp(
@@ -1743,7 +1795,7 @@ fn preview_selection_bar(
     let label = format!("已选 {count} 行");
     let copy_label = if copied { "已复制" } else { "复制" };
     let font = FontId::proportional(11.5);
-    let label_galley = painter.layout_no_wrap(label, font.clone(), theme::TEXT);
+    let label_galley = painter.layout_no_wrap(label, font.clone(), theme::palette().text);
     let copy_galley = painter.layout_no_wrap(copy_label.to_string(), font, Color32::WHITE);
     let icon_w = 12.0_f32;
     let icon_gap = 4.0_f32;
@@ -1771,7 +1823,7 @@ fn preview_selection_bar(
     painter.rect_stroke(
         bar_rect,
         CornerRadius::same(10),
-        Stroke::new(1.0, theme::ACCENT_BORDER),
+        Stroke::new(1.0, theme::palette().accent_border),
         StrokeKind::Inside,
     );
 
@@ -1780,14 +1832,12 @@ fn preview_selection_bar(
     painter.galley(
         Pos2::new(x, cy - label_galley.size().y / 2.0),
         label_galley.clone(),
-        theme::TEXT,
+        theme::palette().text,
     );
     x += label_galley.size().x + gap;
 
-    let copy_rect = Rect::from_min_size(
-        Pos2::new(x, cy - btn_h / 2.0),
-        Vec2::new(copy_btn_w, btn_h),
-    );
+    let copy_rect =
+        Rect::from_min_size(Pos2::new(x, cy - btn_h / 2.0), Vec2::new(copy_btn_w, btn_h));
     let copy_resp = ui.interact(
         copy_rect,
         ui.make_persistent_id("ocr_preview_copy_sel"),
@@ -1795,11 +1845,11 @@ fn preview_selection_bar(
     );
     let copy_resp = copy_resp.on_hover_cursor(CursorIcon::PointingHand);
     let copy_fill = if copied {
-        theme::SUCCESS
+        theme::palette().success
     } else if copy_resp.hovered() {
-        theme::ACCENT_HOVER
+        theme::palette().accent_action_hover
     } else {
-        theme::ACCENT
+        theme::palette().accent
     };
     painter.rect_filled(copy_rect, CornerRadius::same(7), copy_fill);
     let copy_fg = Color32::WHITE;
@@ -1827,7 +1877,8 @@ fn preview_selection_bar(
     let _ = copy_resp.on_hover_text("复制所选文本 (Ctrl+C)");
     x += copy_btn_w + 6.0;
 
-    let clear_rect = Rect::from_center_size(Pos2::new(x + clear_size / 2.0, cy), Vec2::splat(clear_size));
+    let clear_rect =
+        Rect::from_center_size(Pos2::new(x + clear_size / 2.0, cy), Vec2::splat(clear_size));
     let clear_resp = ui.interact(
         clear_rect,
         ui.make_persistent_id("ocr_preview_clear_sel"),
@@ -1835,16 +1886,16 @@ fn preview_selection_bar(
     );
     let clear_resp = clear_resp.on_hover_cursor(CursorIcon::PointingHand);
     if clear_resp.hovered() {
-        painter.rect_filled(clear_rect, CornerRadius::same(6), theme::BG_HOVER);
+        painter.rect_filled(clear_rect, CornerRadius::same(6), theme::palette().bg_hover);
     }
     draw_icon(
         painter,
         Rect::from_center_size(clear_rect.center(), Vec2::splat(12.0)),
         Icon::Close,
         if clear_resp.hovered() {
-            theme::TEXT
+            theme::palette().text
         } else {
-            theme::TEXT_DIM
+            theme::palette().text_dim
         },
         1.6,
     );
@@ -1878,7 +1929,7 @@ fn footer(
     should_close: &mut bool,
 ) {
     Frame::NONE
-        .fill(theme::BG_SIDEBAR)
+        .fill(theme::palette().bg_sidebar)
         .inner_margin(Margin::symmetric(PAD_X as i8, FOOTER_PAD_Y as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1897,17 +1948,18 @@ fn footer(
                     let sel_count = state.selected_lines.len();
                     let (tone, text) = if sel_count > 0 {
                         (
-                            theme::ACCENT_HOVER,
+                            theme::palette().accent_hover,
                             format!("已选 {sel_count} 行 · 按 Ctrl+C 或点击原图下方「复制」"),
                         )
                     } else {
-                        (theme::TEXT_MUTED, "编辑后的文本用于复制与导出".to_string())
+                        (
+                            theme::palette().text_muted,
+                            "编辑后的文本用于复制与导出".to_string(),
+                        )
                     };
                     let (info_rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                     draw_icon(ui.painter(), info_rect, Icon::Info, tone, 1.6);
-                    ui.add(
-                        Label::new(RichText::new(text).size(11.0).color(tone)).truncate(),
-                    );
+                    ui.add(Label::new(RichText::new(text).size(11.0).color(tone)).truncate());
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2005,13 +2057,13 @@ fn action_button(
 ) -> Response {
     let font = FontId::proportional(13.0);
     let text_color = if !enabled {
-        theme::TEXT_FAINT
+        theme::palette().text_faint
     } else if primary {
         Color32::WHITE
     } else if success {
-        theme::SUCCESS
+        theme::palette().success
     } else {
-        theme::TEXT
+        theme::palette().text
     };
     let galley = ui
         .painter()
@@ -2034,7 +2086,7 @@ fn action_button(
     let cr = CornerRadius::same(7);
 
     let (fill, fg) = if !enabled {
-        (theme::BG_CARD, theme::TEXT_FAINT)
+        (theme::palette().bg_card, theme::palette().text_faint)
     } else if primary {
         if success {
             (
@@ -2043,26 +2095,26 @@ fn action_button(
                 } else if hovered {
                     Color32::from_rgb(74, 222, 128)
                 } else {
-                    theme::SUCCESS
+                    theme::palette().success
                 },
                 Color32::WHITE,
             )
         } else if pressed || !hovered {
-            (theme::ACCENT, Color32::WHITE)
+            (theme::palette().accent, Color32::WHITE)
         } else {
-            (theme::ACCENT_HOVER, Color32::WHITE)
+            (theme::palette().accent_action_hover, Color32::WHITE)
         }
     } else if success {
         (
-            blend_color(theme::BG_CARD, theme::SUCCESS, 0.16),
-            theme::SUCCESS,
+            blend_color(theme::palette().bg_card, theme::palette().success, 0.16),
+            theme::palette().success,
         )
     } else if pressed {
-        (theme::BG_PRESSED, theme::TEXT)
+        (theme::palette().bg_pressed, theme::palette().text)
     } else if hovered {
-        (theme::BG_HOVER, theme::TEXT)
+        (theme::palette().bg_hover, theme::palette().text)
     } else {
-        (theme::BG_CARD, theme::TEXT)
+        (theme::palette().bg_card, theme::palette().text)
     };
 
     let p = ui.painter();
@@ -2070,14 +2122,14 @@ fn action_button(
     if !primary || !enabled || success {
         let stroke = if success {
             if primary {
-                blend_color(theme::SUCCESS, Color32::WHITE, 0.28)
+                blend_color(theme::palette().success, Color32::WHITE, 0.28)
             } else {
-                blend_color(theme::BORDER_SOFT, theme::SUCCESS, 0.55)
+                blend_color(theme::palette().border_soft, theme::palette().success, 0.55)
             }
         } else if primary {
-            blend_color(theme::ACCENT, theme::BG_PANEL, 0.25)
+            blend_color(theme::palette().accent, theme::palette().bg_panel, 0.25)
         } else {
-            theme::BORDER_SOFT
+            theme::palette().border_soft
         };
         p.rect_stroke(rect, cr, Stroke::new(1.0, stroke), StrokeKind::Inside);
     }
@@ -2088,9 +2140,9 @@ fn action_button(
             Stroke::new(
                 1.5,
                 if primary {
-                    Color32::from_rgb(219, 234, 254)
+                    theme::palette().accent_focus
                 } else {
-                    theme::ACCENT_HOVER
+                    theme::palette().accent_hover
                 },
             ),
             StrokeKind::Inside,
@@ -2252,14 +2304,14 @@ fn show_inline_toast(vp_ctx: &egui::Context, state: &mut OcrWindowState) {
     }
     let remaining = NOTICE_TTL - elapsed;
     let color = match tone {
-        NoticeTone::Success => theme::SUCCESS,
-        NoticeTone::Error => theme::DANGER,
+        NoticeTone::Success => theme::palette().success,
+        NoticeTone::Error => theme::palette().danger,
     };
     let icon = match tone {
         NoticeTone::Success => Icon::Check,
         NoticeTone::Error => Icon::Warning,
     };
-    let border = blend_color(theme::BORDER_SOFT, color, 0.55);
+    let border = blend_color(theme::palette().border_soft, color, 0.55);
 
     egui::Area::new(egui::Id::unique("ocr_inline_toast"))
         .order(egui::Order::Foreground)
@@ -2267,7 +2319,7 @@ fn show_inline_toast(vp_ctx: &egui::Context, state: &mut OcrWindowState) {
         .interactable(false)
         .show(vp_ctx, |ui| {
             Frame::NONE
-                .fill(theme::BG_CARD)
+                .fill(theme::palette().bg_card)
                 .stroke(Stroke::new(1.0, border))
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(Margin::symmetric(12, 8))
@@ -2276,7 +2328,7 @@ fn show_inline_toast(vp_ctx: &egui::Context, state: &mut OcrWindowState) {
                         ui.spacing_mut().item_spacing = Vec2::new(6.0, 0.0);
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                         draw_icon(ui.painter(), r, icon, color, 1.8);
-                        ui.label(RichText::new(&text).size(12.0).color(theme::TEXT));
+                        ui.label(RichText::new(&text).size(12.0).color(theme::palette().text));
                     });
                 });
         });
@@ -2288,12 +2340,16 @@ fn show_inline_toast(vp_ctx: &egui::Context, state: &mut OcrWindowState) {
 
 fn meta_pill(ui: &mut Ui, text: &str) -> Response {
     Frame::NONE
-        .fill(theme::BG_INSET)
-        .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
+        .fill(theme::palette().bg_inset)
+        .stroke(Stroke::new(1.0, theme::palette().border_soft))
         .corner_radius(CornerRadius::same(7))
         .inner_margin(Margin::symmetric(8, 3))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).size(10.8).color(theme::TEXT_DIM));
+            ui.label(
+                RichText::new(text)
+                    .size(10.8)
+                    .color(theme::palette().text_dim),
+            );
         })
         .response
 }

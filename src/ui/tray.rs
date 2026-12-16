@@ -8,7 +8,7 @@ use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tray_icon::{TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 #[derive(Debug, Clone)]
 pub struct HotkeySlotStatus {
@@ -41,7 +41,7 @@ impl TrayAndHotkeyService {
         let mut menu_ids = HashMap::new();
         let tray_menu = build_tray_menu(&mut menu_ids);
 
-        let tray = match create_brand_icon().and_then(|icon| {
+        let tray = match crate::ui::brand::tray_icon().and_then(|icon| {
             TrayIconBuilder::new()
                 .with_menu(Box::new(tray_menu))
                 .with_tooltip("FlashCap - 极速截图与贴图工具")
@@ -145,7 +145,11 @@ impl TrayAndHotkeyService {
                 cfg.window_capture.as_str(),
                 AppCommand::TriggerCapture(CaptureMode::WindowOnly),
             ),
-            ("钉图", cfg.pin_clipboard.as_str(), AppCommand::PinFromClipboard),
+            (
+                "钉图",
+                cfg.pin_clipboard.as_str(),
+                AppCommand::PinFromClipboard,
+            ),
             (
                 "屏幕录制",
                 cfg.screen_record.as_str(),
@@ -206,8 +210,7 @@ impl TrayAndHotkeyService {
                 Some(mgr) => match mgr.register(hk) {
                     Ok(()) => registered_hk = Some(hk),
                     Err(e) => {
-                        register_error =
-                            Some(format!("热键已被系统或其他程序占用 ({e})"));
+                        register_error = Some(format!("热键已被系统或其他程序占用 ({e})"));
                     }
                 },
                 None => register_error = Some("热键管理器不可用".to_string()),
@@ -240,20 +243,15 @@ impl TrayAndHotkeyService {
                     });
                     fallback_slots.push(slot_index);
                 } else {
-                    tracing::warn!(
-                        "热键 {trimmed} 注册失败，且该按键暂不支持低级键盘钩子兜底"
-                    );
+                    tracing::warn!("热键 {trimmed} 注册失败，且该按键暂不支持低级键盘钩子兜底");
                 }
             }
         }
 
         // 每次 reload 都先清空旧兜底绑定再设置新绑定；空表时全部放行。
         // 钩子安装/映射失败时保留各槽位原先的注册失败信息。
-        match hotkey_hook::apply_fallback_bindings(
-            fallback_bindings,
-            &self.cmd_tx,
-            &self.egui_ctx,
-        ) {
+        match hotkey_hook::apply_fallback_bindings(fallback_bindings, &self.cmd_tx, &self.egui_ctx)
+        {
             Ok(()) => {
                 for idx in &fallback_slots {
                     if let Some(status) = self.hotkey_statuses.get_mut(*idx) {
@@ -326,9 +324,7 @@ fn build_tray_menu(id_map: &mut HashMap<MenuId, AppCommand>) -> Menu {
     let item_full = MenuItem::new("全屏截图", true, None);
     let item_pin = MenuItem::new("钉图", true, None);
     let item_paste = MenuItem::new("粘贴剪贴板图像并编辑", true, None);
-    let item_record = MenuItem::new("框选区域 / 窗口录制", true, None);
-    let item_record_monitor = MenuItem::new("录制当前屏幕", true, None);
-    let item_record_setup = MenuItem::new("录制范围与参数...", true, None);
+    let item_record = MenuItem::new("屏幕录制...", true, None);
     let item_dock = MenuItem::new("显示 / 隐藏悬浮小窗口", true, None);
     let item_history = MenuItem::new("文件管理...", true, None);
     let item_unlock_pins = MenuItem::new("解除贴图鼠标穿透", true, None);
@@ -346,8 +342,6 @@ fn build_tray_menu(id_map: &mut HashMap<MenuId, AppCommand>) -> Menu {
     id_map.insert(item_pin.id().clone(), AppCommand::PinFromClipboard);
     id_map.insert(item_paste.id().clone(), AppCommand::PasteToEditor);
     id_map.insert(item_record.id().clone(), AppCommand::StartRecording);
-    id_map.insert(item_record_monitor.id().clone(), AppCommand::RecordCurrentMonitor);
-    id_map.insert(item_record_setup.id().clone(), AppCommand::OpenRecordSetup);
     id_map.insert(item_dock.id().clone(), AppCommand::ToggleDock);
     id_map.insert(item_history.id().clone(), AppCommand::OpenFiles);
     id_map.insert(
@@ -362,8 +356,6 @@ fn build_tray_menu(id_map: &mut HashMap<MenuId, AppCommand>) -> Menu {
     let _ = menu.append(&item_pin);
     let _ = menu.append(&item_paste);
     let _ = menu.append(&item_record);
-    let _ = menu.append(&item_record_monitor);
-    let _ = menu.append(&item_record_setup);
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&item_dock);
     let _ = menu.append(&item_history);
@@ -544,38 +536,6 @@ fn validate_hotkey(hk: HotKey) -> Result<HotKey, String> {
     Ok(hk)
 }
 
-fn create_brand_icon() -> Result<Icon, String> {
-    let size = 32u32;
-    let mut rgba = vec![0u8; (size * size * 4) as usize];
-    for y in 0..size {
-        for x in 0..size {
-            let idx = ((y * size + x) * 4) as usize;
-            let dx = x as f32 - 15.5;
-            let dy = y as f32 - 15.5;
-            let dist = (dx * dx + dy * dy).sqrt();
-            if dist <= 14.5 {
-                // 深蓝渐变背景
-                let t = y as f32 / size as f32;
-                rgba[idx] = (37.0 + t * 20.0) as u8;
-                rgba[idx + 1] = (99.0 + t * 30.0) as u8;
-                rgba[idx + 2] = 235;
-                rgba[idx + 3] = 255;
-
-                // 中心白色闪电/取景框图案
-                let in_bolt = (y >= 6 && y <= 16 && x >= (18 - y / 2) && x <= (22 - y / 2))
-                    || (y >= 14 && y <= 17 && x >= 11 && x <= 21)
-                    || (y >= 16 && y <= 26 && x >= (23 - y / 2) && x <= (27 - y / 2));
-                if in_bolt {
-                    rgba[idx] = 255;
-                    rgba[idx + 1] = 250;
-                    rgba[idx + 2] = 210;
-                }
-            }
-        }
-    }
-    Icon::from_rgba(rgba, size, size).map_err(|e| format!("构造托盘图标失败: {e}"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -592,7 +552,10 @@ mod tests {
     fn parse_hotkey_rejects_bare_typing_keys() {
         for raw in ["A", "Space", "Enter", "Tab", "1"] {
             let err = parse_hotkey_string(raw).expect_err(raw);
-            assert!(err.contains("需要搭配"), "unexpected error for {raw}: {err}");
+            assert!(
+                err.contains("需要搭配"),
+                "unexpected error for {raw}: {err}"
+            );
         }
     }
 

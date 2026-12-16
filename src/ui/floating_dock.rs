@@ -5,8 +5,8 @@ use crate::ui::theme;
 use egui::{Id, Rect, Sense, Vec2, ViewportCommand};
 use std::sync::mpsc::Sender;
 
-pub const DOCK_EXPANDED_SIZE: [f32; 2] = [446.0, 44.0];
-pub const DOCK_COLLAPSED_SIZE: [f32; 2] = [128.0, 40.0];
+pub const DOCK_EXPANDED_SIZE: [f32; 2] = [446.0, 48.0];
+pub const DOCK_COLLAPSED_SIZE: [f32; 2] = [150.0, 50.0];
 
 pub fn render_floating_dock(
     ui: &mut egui::Ui,
@@ -36,13 +36,14 @@ pub fn render_floating_dock(
     }
 
     let alpha = (config.ui.dock_opacity.clamp(0.35, 1.0) * 245.0) as u8;
-    let frame = theme::overlay_frame(alpha, theme::BORDER)
-        .corner_radius(egui::CornerRadius::same(12))
-        .inner_margin(egui::Margin::symmetric(8, 6));
+    let frame = theme::overlay_frame(alpha, theme::palette().dock_border)
+        .stroke(egui::Stroke::new(1.2, theme::palette().dock_border))
+        .corner_radius(egui::CornerRadius::same(theme::RADIUS_PILL))
+        .inner_margin(egui::Margin::symmetric(8, 5));
 
     egui::CentralPanel::default().frame(frame).show(ui, |ui| {
         ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.spacing_mut().item_spacing.x = if config.ui.dock_collapsed { 5.0 } else { 3.0 };
 
             // 拖拽手柄
             let (grip_rect, grip_resp) =
@@ -51,7 +52,7 @@ pub fn render_floating_dock(
                 ui.painter(),
                 Rect::from_center_size(grip_rect.center(), Vec2::splat(18.0)),
                 Icon::Grip,
-                theme::TEXT_FAINT,
+                theme::palette().text_faint,
                 1.4,
             );
             let grip_resp = grip_resp.on_hover_text("拖拽移动小窗口");
@@ -66,7 +67,7 @@ pub fn render_floating_dock(
                 let rec = icon_button(
                     ui,
                     Icon::Record,
-                    "屏幕录制：左键框选区域/窗口，右键打开范围与参数面板",
+                    "屏幕录制：打开选项，选择范围或尺寸后开始",
                     false,
                 );
                 if rec.clicked() {
@@ -110,14 +111,15 @@ pub fn render_floating_dock(
                 {
                     let _ = cmd_tx.send(AppCommand::PinFromClipboard);
                 }
-                if icon_button(ui, Icon::Paste, "从剪贴板粘贴图像并进入编辑", false).clicked() {
+                if icon_button(ui, Icon::Paste, "从剪贴板粘贴图像并进入编辑", false).clicked()
+                {
                     let _ = cmd_tx.send(AppCommand::PasteToEditor);
                 }
                 let rec = icon_button(
                     ui,
                     Icon::Record,
                     &format!(
-                        "屏幕录制 ({})：左键框选区域/窗口，右键打开范围与参数面板",
+                        "屏幕录制 ({})：打开选项，选择范围或尺寸后开始",
                         config.hotkeys.screen_record
                     ),
                     false,
