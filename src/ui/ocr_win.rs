@@ -17,21 +17,22 @@
 
 use crate::core::annotation::PixelRect;
 use crate::core::ocr::{OcrOutput, available_ocr_languages, recognize_image_local};
+use crate::platform::clipboard::write_text_to_clipboard;
 use crate::ui::icons::{Icon, draw_icon, icon_button};
 use crate::ui::theme;
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{
-    Align, Align2, Color32, ColorImage, CornerRadius, CursorIcon, FontId, Frame, Key, Label, Layout,
-    Margin, Pos2, Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle,
-    TextureOptions, Ui, UiBuilder, Vec2, ViewportBuilder, ViewportId,
+    Align, Align2, Color32, ColorImage, CornerRadius, CursorIcon, FontId, Frame, Key, Label,
+    Layout, Margin, Pos2, Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind,
+    TextureHandle, TextureOptions, Ui, UiBuilder, Vec2, ViewportBuilder, ViewportId,
 };
 use image::RgbaImage;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-const WIN_SIZE: [f32; 2] = [900.0, 620.0];
-const WIN_MIN_SIZE: [f32; 2] = [720.0, 500.0];
+const WIN_SIZE: [f32; 2] = [1024.0, 680.0];
+const WIN_MIN_SIZE: [f32; 2] = [760.0, 540.0];
 const PAD_X: f32 = 18.0;
 const HEADER_PAD_Y: f32 = 14.0;
 const BODY_PAD_Y: f32 = 12.0;
@@ -62,12 +63,16 @@ pub struct OcrWindowState {
     pub can_append_to_overlay: bool,
     /// 右侧结果区当前页签：`false` 文本编辑，`true` 逐行列表。
     line_view: bool,
-    /// 当前选中的行索引（原图绿框、逐行列表联动高亮）。
-    selected_line: Option<usize>,
+    /// 当前选中的 OCR 行索引（升序去重；原图框选与逐行列表联动高亮）。
+    selected_lines: Vec<usize>,
+    /// Shift 连选的锚点行。
+    selection_anchor: Option<usize>,
     /// 最近一次「复制全部」的时间，用于按钮短暂成功反馈。
     copied_all_at: Option<Instant>,
     /// 最近一次逐行复制：(行索引, 时间)。
     copied_line_at: Option<(usize, Instant)>,
+    /// 最近一次「复制所选」的时间，用于原图选区操作条的成功反馈。
+    copied_selection_at: Option<Instant>,
     /// 窗口内轻提示（复制/导出反馈）；`OcrAction::Toast` 仍会同步发给 app。
     notice: Option<(NoticeTone, String, Instant)>,
 }
@@ -93,9 +98,11 @@ impl OcrWindowState {
             error: None,
             can_append_to_overlay: false,
             line_view: false,
-            selected_line: None,
+            selected_lines: Vec::new(),
+            selection_anchor: None,
             copied_all_at: None,
             copied_line_at: None,
+            copied_selection_at: None,
             notice: None,
         }
     }
@@ -116,9 +123,11 @@ impl OcrWindowState {
         self.editable_text.clear();
         self.error = None;
         self.line_view = false;
-        self.selected_line = None;
+        self.selected_lines.clear();
+        self.selection_anchor = None;
         self.copied_all_at = None;
         self.copied_line_at = None;
+        self.copied_selection_at = None;
         self.notice = None;
         self.trigger_recognize(ctx);
     }
@@ -133,9 +142,11 @@ impl OcrWindowState {
         self.is_loading = true;
         self.error = None;
         // 重新识别后行索引可能与旧选中行不一致，先清空联动/反馈状态。
-        self.selected_line = None;
+        self.selected_lines.clear();
+        self.selection_anchor = None;
         self.copied_all_at = None;
         self.copied_line_at = None;
+        self.copied_selection_at = None;
         self.notice = None;
         let wake_ctx = ctx.clone();
 
@@ -157,8 +168,10 @@ impl OcrWindowState {
                     self.editable_text = out.full_text.clone();
                     self.result = Some(out);
                     self.error = None;
-                    self.selected_line = None;
+                    self.selected_lines.clear();
+                    self.selection_anchor = None;
                     self.copied_line_at = None;
+                    self.copied_selection_at = None;
                 }
                 Err(e) => {
                     self.error = Some(e);
@@ -173,10 +186,7 @@ pub enum OcrAction {
     Toast(String),
 }
 
-pub fn render_ocr_window(
-    ctx: &egui::Context,
-    state: &mut OcrWindowState,
-) -> Option<OcrAction> {
+pub fn render_ocr_window(ctx: &egui::Context, state: &mut OcrWindowState) -> Option<OcrAction> {
     state.poll_result();
     if !state.open {
         return None;
@@ -203,10 +213,22 @@ pub fn render_ocr_window(
     {
         state.notice = None;
     }
-    // 编辑后行数变少时，丢弃越界的选中行。
-    let line_total = count_lines(&state.editable_text);
-    if state.selected_line.is_some_and(|sel| sel >= line_total) {
-        state.selected_line = None;
+    if state
+        .copied_selection_at
+        .is_some_and(|at| now.saturating_duration_since(at) >= COPY_FEEDBACK_TTL)
+    {
+        state.copied_selection_at = None;
+    }
+    // 重新识别/编辑后行数变化时，丢弃越界的选中行。
+    let ocr_total = state.result.as_ref().map(|r| r.lines.len()).unwrap_or(0);
+    state.selected_lines.retain(|&i| i < ocr_total);
+    if state.selected_lines.is_empty() {
+        state.selection_anchor = None;
+    } else if state
+        .selection_anchor
+        .is_some_and(|a| a >= ocr_total)
+    {
+        state.selection_anchor = None;
     }
 
     let vp_id = ViewportId::from_hash_of("flashcap_ocr_window");
@@ -245,7 +267,20 @@ pub fn render_ocr_window(
             i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::C)
         });
         if copy_all_shortcut && !vp_ctx.any_popup_open() {
-            copy_all_text(state, &vp_ctx, &mut action, false, &mut should_close);
+            if copy_all_text(state, &vp_ctx, &mut action, false) {
+                should_close = true;
+            }
+        }
+
+        // Ctrl+C：编辑框未聚焦且原图/列表有选中行时，复制所选文本。
+        // egui-winit 把 Ctrl+C 映射为 Event::Copy；编辑框聚焦时交给 TextEdit 处理。
+        if !vp_ctx.text_edit_focused()
+            && !vp_ctx.any_popup_open()
+            && !state.selected_lines.is_empty()
+            && vp_ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)))
+        {
+            vp_ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Copy)));
+            copy_selected_lines(state, &vp_ctx, &mut action);
         }
 
         let panel_frame = Frame::NONE
@@ -287,6 +322,12 @@ pub fn render_ocr_window(
             }
         }
         if let Some((_, at)) = state.copied_line_at {
+            let rem = COPY_FEEDBACK_TTL.saturating_sub(now.saturating_duration_since(at));
+            if !rem.is_zero() {
+                merge(rem);
+            }
+        }
+        if let Some(at) = state.copied_selection_at {
             let rem = COPY_FEEDBACK_TTL.saturating_sub(now.saturating_duration_since(at));
             if !rem.is_zero() {
                 merge(rem);
@@ -364,13 +405,7 @@ fn body(
                         .max_rect(right_rect)
                         .layout(Layout::top_down(Align::Min)),
                 );
-                result_card(
-                    &mut child,
-                    state,
-                    vp_ctx,
-                    action,
-                    &mut hovered_line,
-                );
+                result_card(&mut child, state, vp_ctx, action, &mut hovered_line);
             }
 
             {
@@ -380,7 +415,7 @@ fn body(
                         .max_rect(left_rect)
                         .layout(Layout::top_down(Align::Min)),
                 );
-                preview_card(&mut child, state, vp_ctx, hovered_line);
+                preview_card(&mut child, state, vp_ctx, hovered_line, action);
             }
 
             ui.advance_cursor_after_rect(row_rect);
@@ -425,7 +460,7 @@ fn header(ui: &mut Ui, state: &OcrWindowState, should_close: &mut bool) {
                             .color(theme::TEXT),
                     );
                     ui.label(
-                        RichText::new("本地离线 OCR · Windows.Media.Ocr")
+                        RichText::new("本地离线识别 · 图片与文本不会上传")
                             .size(11.5)
                             .color(theme::TEXT_MUTED),
                     );
@@ -441,11 +476,7 @@ fn header(ui: &mut Ui, state: &OcrWindowState, should_close: &mut bool) {
                     } else if let Some(err) = &state.error {
                         err.clone()
                     } else if let Some(res) = &state.result {
-                        format!(
-                            "识别语言：{} · 共 {} 行",
-                            res.language_tag,
-                            res.lines.len()
-                        )
+                        format!("识别语言：{} · 共 {} 行", res.language_tag, res.lines.len())
                     } else {
                         "选择识别语言后将自动开始识别".to_string()
                     };
@@ -547,7 +578,8 @@ fn language_bar(ui: &mut Ui, state: &mut OcrWindowState, vp_ctx: &egui::Context)
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let can_retry = !state.is_loading && state.source_image.is_some();
-                    let resp = action_button(ui, Icon::Refresh, "重新识别", false, can_retry, false);
+                    let resp =
+                        action_button(ui, Icon::Refresh, "重新识别", false, can_retry, false);
                     if resp.clicked() {
                         state.trigger_recognize(vp_ctx);
                     }
@@ -608,10 +640,8 @@ fn error_banner(ui: &mut Ui, state: &OcrWindowState) {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let _ = ui
                         .add(
-                            Label::new(
-                                RichText::new(&err).size(11.4).color(theme::TEXT_DIM),
-                            )
-                            .truncate(),
+                            Label::new(RichText::new(&err).size(11.4).color(theme::TEXT_DIM))
+                                .truncate(),
                         )
                         .on_hover_text(err.as_str());
                 });
@@ -646,7 +676,7 @@ fn result_card(
             let lines_now = count_lines(&state.editable_text);
             let chars_now = count_chars(&state.editable_text);
 
-            // 卡片头：标题 + 实时行数/字符统计
+            // 卡片头：标题 + 实时统计 + 触手可及的结果复制入口。
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 0.0);
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
@@ -658,6 +688,30 @@ fn result_card(
                         .color(theme::TEXT),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let has_text = !state.editable_text.trim().is_empty();
+                    let can_copy = has_text && !state.is_loading;
+                    let copied_all = state
+                        .copied_all_at
+                        .is_some_and(|at| at.elapsed() < COPY_FEEDBACK_TTL);
+                    let copy_icon = if copied_all { Icon::Check } else { Icon::Copy };
+                    let copy_label = if copied_all { "已复制" } else { "复制文本" };
+                    let copy_resp = action_button(
+                        ui,
+                        copy_icon,
+                        copy_label,
+                        false,
+                        can_copy,
+                        copied_all,
+                    );
+                    if copy_resp.clicked() {
+                        copy_all_text(state, vp_ctx, action, false);
+                    }
+                    let _ = copy_resp.on_hover_text(if can_copy {
+                        "复制当前编辑后的全部文本 (Ctrl+Shift+C)"
+                    } else {
+                        "暂无可复制的文本（识别中或结果为空）"
+                    });
+                    ui.add_space(6.0);
                     let stat = if state.is_loading {
                         "识别中".to_string()
                     } else {
@@ -677,7 +731,7 @@ fn result_card(
                     state.copied_line_at = None;
                 }
                 let hint = if state.line_view {
-                    "点击行高亮原图"
+                    "点击行选中原图 · Ctrl/Shift 多选"
                 } else {
                     "Ctrl+C 复制选中"
                 };
@@ -866,14 +920,7 @@ fn loading_state(ui: &mut Ui, body_h: f32, had_lines: usize) {
     });
 }
 
-fn empty_state(
-    ui: &mut Ui,
-    body_h: f32,
-    icon: Icon,
-    tone: Color32,
-    title: &str,
-    hint: &str,
-) {
+fn empty_state(ui: &mut Ui, body_h: f32, icon: Icon, tone: Color32, title: &str, hint: &str) {
     let top = ((body_h - 120.0) * 0.5).clamp(6.0, 60.0);
     ui.add_space(top);
     ui.vertical_centered(|ui| {
@@ -891,16 +938,9 @@ fn empty_state(
             1.9,
         );
         ui.add_space(10.0);
-        ui.label(
-            RichText::new(title)
-                .size(13.0)
-                .strong()
-                .color(theme::TEXT),
-        );
+        ui.label(RichText::new(title).size(13.0).strong().color(theme::TEXT));
         ui.add_space(4.0);
-        ui.add(
-            Label::new(RichText::new(hint).size(11.3).color(theme::TEXT_DIM)).wrap(),
-        );
+        ui.add(Label::new(RichText::new(hint).size(11.3).color(theme::TEXT_DIM)).wrap());
     });
 }
 
@@ -942,8 +982,10 @@ fn editor_area(ui: &mut Ui, state: &mut OcrWindowState, body_h: f32) {
 
     let focused = frame_out.inner.has_focus();
     if text_changed {
-        // 行内容/行数变化后，旧的选中行可能不再对应；交由用户重新在逐行列表中点选。
-        state.selected_line = None;
+        // 行内容/行数变化后，旧的选中行可能不再对应；交由用户重新在逐行列表或原图上点选。
+        state.selected_lines.clear();
+        state.selection_anchor = None;
+        state.copied_selection_at = None;
     }
     if focused {
         ui.painter().rect_stroke(
@@ -969,8 +1011,9 @@ fn line_list(
         .lines()
         .map(|line| line.to_owned())
         .collect();
-    if state.selected_line.is_some_and(|sel| sel >= lines.len()) {
-        state.selected_line = None;
+    state.selected_lines.retain(|&i| i < lines.len());
+    if state.selected_lines.is_empty() {
+        state.selection_anchor = None;
     }
     if lines.is_empty() {
         empty_state(
@@ -984,12 +1027,12 @@ fn line_list(
         return;
     }
 
-    let selected_now = state.selected_line;
     let copied_idx = state
         .copied_line_at
         .filter(|(_, at)| at.elapsed() < COPY_FEEDBACK_TTL)
         .map(|(idx, _)| idx);
     let enabled = !state.is_loading;
+    let modifiers = ui.input(|i| i.modifiers);
 
     ScrollArea::vertical()
         .id_salt("ocr_lines_scroll")
@@ -998,26 +1041,40 @@ fn line_list(
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = Vec2::new(0.0, 6.0);
             for (i, line) in lines.iter().enumerate() {
-                let hit = line_row(
-                    ui,
-                    i,
-                    line,
-                    selected_now == Some(i),
-                    copied_idx == Some(i),
-                    enabled,
-                );
+                let selected = state.selected_lines.contains(&i);
+                let hit = line_row(ui, i, line, selected, copied_idx == Some(i), enabled);
                 if hit.hovered {
                     *hovered_line = Some(i);
                 }
                 if hit.copy_clicked {
                     copy_single_line(line, i, state, vp_ctx, action);
                 } else if hit.row_clicked {
-                    state.selected_line = if selected_now == Some(i) {
-                        None
+                    let only_this = state.selected_lines.len() == 1 && selected;
+                    if modifiers.shift {
+                        let anchor = state
+                            .selection_anchor
+                            .or_else(|| state.selected_lines.first().copied())
+                            .unwrap_or(i);
+                        let (lo, hi) = if anchor <= i { (anchor, i) } else { (i, anchor) };
+                        state.selected_lines = (lo..=hi).collect();
+                    } else if modifiers.command || modifiers.ctrl {
+                        if let Some(pos) = state.selected_lines.iter().position(|&x| x == i) {
+                            state.selected_lines.remove(pos);
+                        } else {
+                            let pos = state.selected_lines.partition_point(|&x| x < i);
+                            state.selected_lines.insert(pos, i);
+                        }
+                        state.selection_anchor = Some(i);
+                    } else if only_this {
+                        state.selected_lines.clear();
+                        state.selection_anchor = None;
                     } else {
-                        Some(i)
-                    };
-                    if state.selected_line == Some(i) {
+                        state.selected_lines = vec![i];
+                        state.selection_anchor = Some(i);
+                    }
+                    state.copied_selection_at = None;
+                    state.copied_line_at = None;
+                    if state.selected_lines.contains(&i) {
                         *hovered_line = Some(i);
                     }
                 }
@@ -1151,12 +1208,7 @@ fn line_row(
         } else {
             (theme::TEXT, text.to_string())
         };
-        let job = trunc_job(
-            &txt_string,
-            FontId::proportional(12.8),
-            txt_color,
-            max_w,
-        );
+        let job = trunc_job(&txt_string, FontId::proportional(12.8), txt_color, max_w);
         let galley = p.layout_job(job);
         p.galley(
             Pos2::new(text_left, rect.center().y - galley.size().y / 2.0),
@@ -1240,6 +1292,7 @@ fn preview_card(
     state: &mut OcrWindowState,
     vp_ctx: &egui::Context,
     hovered_line: Option<usize>,
+    action: &mut Option<OcrAction>,
 ) {
     let card_w = ui.available_width();
     let card_h = ui.available_height();
@@ -1266,25 +1319,22 @@ fn preview_card(
                 .as_ref()
                 .filter(|img| img.width() > 0 && img.height() > 0)
                 .map(|img| (img.width(), img.height()));
-            let result_info =
-                state.result.as_ref().map(|r| {
-                    let boxes: Vec<(usize, PixelRect, String)> = r
-                        .lines
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, l)| l.bounds.w > 1.0 && l.bounds.h > 1.0)
-                        .map(|(i, l)| (i, l.bounds, l.text.clone()))
-                        .collect();
-                    (r.lines.len(), boxes)
-                });
+            let result_info = state.result.as_ref().map(|r| {
+                let boxes: Vec<(usize, PixelRect, String)> = r
+                    .lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, l)| l.bounds.w > 1.0 && l.bounds.h > 1.0)
+                    .map(|(i, l)| (i, l.bounds, l.text.clone()))
+                    .collect();
+                (r.lines.len(), boxes)
+            });
             let ocr_line_count = result_info.as_ref().map(|(n, _)| *n).unwrap_or(0);
             let map_ok = !state.is_loading
                 && result_info.is_some()
                 && ocr_line_count > 0
                 && ocr_line_count == editable_lines.len();
-            let selected = state
-                .selected_line
-                .filter(|&i| i < editable_lines.len());
+            let selected_count = state.selected_lines.len();
 
             // 卡片头：标题 + 图像尺寸/行数
             ui.horizontal(|ui| {
@@ -1305,8 +1355,7 @@ fn preview_card(
                         (Some((w, h)), _, _) => format!("{w} × {h}"),
                         _ => "暂无原图".to_string(),
                     };
-                    let _ = meta_pill(ui, &meta)
-                        .on_hover_text("原图像素尺寸与当前识别结果行数");
+                    let _ = meta_pill(ui, &meta).on_hover_text("原图像素尺寸与当前识别结果行数");
                 });
             });
             ui.add_space(6.0);
@@ -1325,15 +1374,21 @@ fn preview_card(
                         theme::TEXT_MUTED,
                         theme::WARNING,
                     )
+                } else if selected_count > 0 {
+                    (
+                        format!("已选 {selected_count} 行 · 可复制或继续点选"),
+                        theme::TEXT_DIM,
+                        theme::ACCENT_HOVER,
+                    )
                 } else if map_ok {
                     (
-                        "绿框 = 识别文本行 · 悬停/点击行高亮".to_string(),
+                        "点选绿框可复制 · Ctrl/Shift 多选 · 双击复制".to_string(),
                         theme::TEXT_MUTED,
                         BOX_GREEN,
                     )
                 } else {
                     (
-                        "已编辑：行数变化，原图高亮暂停".to_string(),
+                        "已编辑：行数变化，仍可点选原图复制".to_string(),
                         theme::WARNING,
                         theme::WARNING,
                     )
@@ -1355,9 +1410,7 @@ fn preview_card(
                 ui.spacing_mut().item_spacing = Vec2::new(5.0, 0.0);
                 let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
                 ui.painter().circle_filled(dot.center(), 2.5, dot_color);
-                ui.add(
-                    Label::new(RichText::new(hint).size(10.8).color(hint_color)).truncate(),
-                );
+                ui.add(Label::new(RichText::new(hint).size(10.8).color(hint_color)).truncate());
             });
             ui.add_space(8.0);
 
@@ -1376,14 +1429,13 @@ fn preview_card(
                         .show(ui, |ui| {
                             let avail = ui.available_size();
                             let content = Vec2::new(avail.x.max(20.0), avail.y.max(20.0));
-                            let (rect, _) =
-                                ui.allocate_exact_size(content, Sense::hover());
+                            let (rect, bg_resp) = ui.allocate_exact_size(content, Sense::click());
                             let painter = ui.painter().with_clip_rect(rect);
 
                             let source = state.source_image.clone();
-                            let Some(img) = source.filter(|img| {
-                                img.width() > 0 && img.height() > 0
-                            }) else {
+                            let Some(img) =
+                                source.filter(|img| img.width() > 0 && img.height() > 0)
+                            else {
                                 painter.text(
                                     rect.center(),
                                     Align2::CENTER_CENTER,
@@ -1401,31 +1453,19 @@ fn preview_card(
                                 .min((fit.height() - 4.0) / img_h)
                                 .min(1.0)
                                 .max(0.01);
-                            let disp = Vec2::new(
-                                (img_w * scale).max(1.0),
-                                (img_h * scale).max(1.0),
-                            );
+                            let disp =
+                                Vec2::new((img_w * scale).max(1.0), (img_h * scale).max(1.0));
                             let img_rect = Rect::from_center_size(rect.center(), disp);
 
                             let tex = state.texture.get_or_insert_with(|| {
                                 let size = [img.width() as usize, img.height() as usize];
-                                let ci = ColorImage::from_rgba_unmultiplied(
-                                    size,
-                                    img.as_raw(),
-                                );
-                                vp_ctx.load_texture(
-                                    "ocr_preview_tex",
-                                    ci,
-                                    TextureOptions::LINEAR,
-                                )
+                                let ci = ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+                                vp_ctx.load_texture("ocr_preview_tex", ci, TextureOptions::LINEAR)
                             });
                             painter.image(
                                 tex.id(),
                                 img_rect,
-                                Rect::from_min_max(
-                                    Pos2::new(0.0, 0.0),
-                                    Pos2::new(1.0, 1.0),
-                                ),
+                                Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
                                 Color32::WHITE,
                             );
                             painter.rect_stroke(
@@ -1447,12 +1487,8 @@ fn preview_card(
                                 .iter()
                                 .filter_map(|(i, b, original)| {
                                     let r = Rect::from_min_size(
-                                        img_rect.min
-                                            + Vec2::new(b.x * scale, b.y * scale),
-                                        Vec2::new(
-                                            (b.w * scale).max(1.0),
-                                            (b.h * scale).max(1.0),
-                                        ),
+                                        img_rect.min + Vec2::new(b.x * scale, b.y * scale),
+                                        Vec2::new((b.w * scale).max(1.0), (b.h * scale).max(1.0)),
                                     )
                                     .intersect(rect);
                                     if r.is_positive() {
@@ -1463,23 +1499,19 @@ fn preview_card(
                                 })
                                 .collect();
 
-                            let hover_box = if map_ok {
-                                box_rects
-                                    .iter()
-                                    .find(|(_, r, _)| ui.rect_contains_pointer(*r))
-                                    .map(|(i, _, _)| *i)
-                            } else {
-                                None
-                            };
-                            let active = if map_ok {
-                                hover_box.or(hovered_line).or(selected)
-                            } else {
-                                None
-                            };
+                            let selected_set: Vec<usize> = state.selected_lines.clone();
+                            let is_selected = |i: usize| selected_set.binary_search(&i).is_ok();
+                            let hover_box = box_rects
+                                .iter()
+                                .find(|(_, r, _)| ui.rect_contains_pointer(*r))
+                                .map(|(i, _, _)| *i);
+                            let hover_active = hover_box
+                                .or(if map_ok { hovered_line } else { None })
+                                .filter(|i| !is_selected(*i));
 
                             // 普通绿框
                             for &(i, r, _) in &box_rects {
-                                if Some(i) == active {
+                                if is_selected(i) || Some(i) == hover_active {
                                     continue;
                                 }
                                 painter.rect_filled(
@@ -1495,96 +1527,345 @@ fn preview_card(
                                 );
                             }
 
-                            // 高亮框 + 行号徽标（悬停行 / 选中行 / 悬停绿框）
-                            if let Some(i) = active
+                            // 悬停高亮（绿色）
+                            if let Some(i) = hover_active
                                 && let Some(&(_, r, _)) =
                                     box_rects.iter().find(|(bi, _, _)| *bi == i)
                             {
-                                painter.rect_filled(
+                                paint_box_highlight(
+                                    &painter,
+                                    rect,
                                     r,
-                                    CornerRadius::same(2),
+                                    i,
                                     Color32::from_rgba_unmultiplied(74, 222, 128, 52),
-                                );
-                                painter.rect_stroke(
-                                    r,
-                                    CornerRadius::same(2),
-                                    Stroke::new(2.2, BOX_GREEN_ACTIVE),
-                                    StrokeKind::Outside,
-                                );
-                                let badge_fg = Color32::from_rgb(8, 20, 12);
-                                let badge_galley = painter.layout_no_wrap(
-                                    format!("{}", i + 1),
-                                    FontId::proportional(10.0),
-                                    badge_fg,
-                                );
-                                let bw = badge_galley.size().x + 8.0;
-                                let bh = 16.0;
-                                let bx = r.left().clamp(
-                                    rect.left() + 2.0,
-                                    (rect.right() - bw - 2.0).max(rect.left() + 2.0),
-                                );
-                                let by = if r.top() - bh - 3.0 >= rect.top() + 2.0 {
-                                    r.top() - bh - 3.0
-                                } else {
-                                    (r.top() + 2.0)
-                                        .min((rect.bottom() - bh - 2.0).max(rect.top() + 2.0))
-                                };
-                                let badge_rect =
-                                    Rect::from_min_size(Pos2::new(bx, by), Vec2::new(bw, bh));
-                                painter.rect_filled(
-                                    badge_rect,
-                                    CornerRadius::same(5),
                                     BOX_GREEN_ACTIVE,
-                                );
-                                painter.galley(
-                                    Pos2::new(
-                                        badge_rect.center().x - badge_galley.size().x / 2.0,
-                                        badge_rect.center().y - badge_galley.size().y / 2.0,
-                                    ),
-                                    badge_galley,
-                                    badge_fg,
+                                    Color32::from_rgb(8, 20, 12),
                                 );
                             }
 
-                            // 交互：仅在行数一致时允许点击绿框定位到逐行列表；
-                            // 无论是否可联动，悬停都显示该区域的文本。
-                            for (i, r, original) in &box_rects {
-                                let id = ui.make_persistent_id(("ocr_preview_box", i));
-                                let sense = if map_ok {
-                                    Sense::click()
-                                } else {
-                                    Sense::hover()
-                                };
-                                let resp = ui.interact(*r, id, sense);
-                                let resp = if map_ok {
-                                    resp.on_hover_cursor(CursorIcon::PointingHand)
-                                } else {
-                                    resp
-                                };
-                                if map_ok && resp.clicked() {
-                                    state.selected_line = Some(*i);
-                                    state.line_view = true;
-                                    state.copied_line_at = None;
+                            // 选中高亮（强调蓝）
+                            for &(i, r, _) in &box_rects {
+                                if !is_selected(i) {
+                                    continue;
                                 }
+                                paint_box_highlight(
+                                    &painter,
+                                    rect,
+                                    r,
+                                    i,
+                                    Color32::from_rgba_unmultiplied(96, 165, 250, 56),
+                                    theme::ACCENT_HOVER,
+                                    Color32::WHITE,
+                                );
+                            }
+
+                            // 交互：点选、Ctrl/Shift 多选、双击复制、右键菜单
+                            let modifiers = ui.input(|i| i.modifiers);
+                            let mut box_clicked = false;
+                            for (i, r, original) in &box_rects {
+                                let i = *i;
+                                let id = ui.make_persistent_id(("ocr_preview_box", i));
+                                let resp = ui.interact(*r, id, Sense::click());
+                                let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+
+                                if resp.double_clicked() {
+                                    box_clicked = true;
+                                    if let Some(text) = preview_line_text(state, i)
+                                        && !text.is_empty()
+                                    {
+                                        copy_single_line(&text, i, state, vp_ctx, action);
+                                    }
+                                } else if resp.clicked() {
+                                    box_clicked = true;
+                                    if modifiers.shift {
+                                        let anchor = state
+                                            .selection_anchor
+                                            .or_else(|| state.selected_lines.first().copied())
+                                            .unwrap_or(i);
+                                        let (lo, hi) =
+                                            if anchor <= i { (anchor, i) } else { (i, anchor) };
+                                        state.selected_lines = (lo..=hi).collect();
+                                        state.selection_anchor = Some(anchor);
+                                    } else if modifiers.command || modifiers.ctrl {
+                                        if let Some(pos) =
+                                            state.selected_lines.iter().position(|&x| x == i)
+                                        {
+                                            state.selected_lines.remove(pos);
+                                        } else {
+                                            let pos =
+                                                state.selected_lines.partition_point(|&x| x < i);
+                                            state.selected_lines.insert(pos, i);
+                                        }
+                                        state.selection_anchor = Some(i);
+                                    } else {
+                                        state.selected_lines = vec![i];
+                                        state.selection_anchor = Some(i);
+                                    }
+                                    state.copied_selection_at = None;
+                                    state.copied_line_at = None;
+                                    if map_ok && !state.selected_lines.is_empty() {
+                                        state.line_view = true;
+                                    }
+                                }
+
+                                let sel_count = state.selected_lines.len();
+                                let has_sel = sel_count > 0;
+                                resp.context_menu(|ui| {
+                                    if ui.button("复制该行").clicked() {
+                                        if let Some(text) = preview_line_text(state, i)
+                                            && !text.is_empty()
+                                        {
+                                            copy_single_line(&text, i, state, vp_ctx, action);
+                                        }
+                                        ui.close();
+                                    }
+                                    if has_sel
+                                        && ui
+                                            .button(format!("复制所选（{sel_count} 行）"))
+                                            .clicked()
+                                    {
+                                        copy_selected_lines(state, vp_ctx, action);
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                    if ui.button("全选").clicked() {
+                                        state.selected_lines = (0..ocr_line_count).collect();
+                                        state.selection_anchor = Some(0);
+                                        state.copied_selection_at = None;
+                                        ui.close();
+                                    }
+                                    if has_sel && ui.button("清除选择").clicked() {
+                                        state.selected_lines.clear();
+                                        state.selection_anchor = None;
+                                        state.copied_selection_at = None;
+                                        ui.close();
+                                    }
+                                });
+
                                 let tip = if map_ok {
-                                    editable_lines.get(*i).map(|t| {
+                                    editable_lines.get(i).map(|t| {
                                         if t.is_empty() {
                                             format!("第 {} 行（空行）", i + 1)
                                         } else {
-                                            format!("第 {} 行：{}", i + 1, t)
+                                            format!("第 {} 行：{}\n双击复制 · 右键更多", i + 1, t)
                                         }
                                     })
                                 } else {
-                                    Some(format!("识别行 {}：{}", i + 1, original))
+                                    Some(format!(
+                                        "识别行 {}：{}\n双击复制 · 右键更多",
+                                        i + 1,
+                                        original
+                                    ))
                                 };
                                 if let Some(tip) = tip {
                                     let _ = resp.on_hover_text(tip);
                                 }
                             }
+
+                            // 点空白处清除选择
+                            if bg_resp.clicked() && !box_clicked && !state.selected_lines.is_empty()
+                            {
+                                state.selected_lines.clear();
+                                state.selection_anchor = None;
+                                state.copied_selection_at = None;
+                            }
+
+                            // 选区操作条：已选 N 行 + 复制 + 清除
+                            if !state.selected_lines.is_empty() {
+                                preview_selection_bar(
+                                    ui, &painter, rect, state, vp_ctx, action,
+                                );
+                            }
                         });
                 },
             );
         });
+}
+
+/// 在原图上给某个识别框画高亮底色、加粗描边与行号徽标。
+fn paint_box_highlight(
+    painter: &egui::Painter,
+    stage_rect: Rect,
+    r: Rect,
+    index: usize,
+    fill: Color32,
+    stroke_color: Color32,
+    badge_fg: Color32,
+) {
+    painter.rect_filled(r, CornerRadius::same(2), fill);
+    painter.rect_stroke(
+        r,
+        CornerRadius::same(2),
+        Stroke::new(2.2, stroke_color),
+        StrokeKind::Outside,
+    );
+    let badge_galley =
+        painter.layout_no_wrap(format!("{}", index + 1), FontId::proportional(10.0), badge_fg);
+    let bw = badge_galley.size().x + 8.0;
+    let bh = 16.0;
+    let bx = r.left().clamp(
+        stage_rect.left() + 2.0,
+        (stage_rect.right() - bw - 2.0).max(stage_rect.left() + 2.0),
+    );
+    let by = if r.top() - bh - 3.0 >= stage_rect.top() + 2.0 {
+        r.top() - bh - 3.0
+    } else {
+        (r.top() + 2.0).min((stage_rect.bottom() - bh - 2.0).max(stage_rect.top() + 2.0))
+    };
+    let badge_rect = Rect::from_min_size(Pos2::new(bx, by), Vec2::new(bw, bh));
+    painter.rect_filled(badge_rect, CornerRadius::same(5), stroke_color);
+    painter.galley(
+        Pos2::new(
+            badge_rect.center().x - badge_galley.size().x / 2.0,
+            badge_rect.center().y - badge_galley.size().y / 2.0,
+        ),
+        badge_galley,
+        badge_fg,
+    );
+}
+
+/// 原图选区操作条：悬浮在预览舞台底部居中，提供「复制所选」与「清除」。
+fn preview_selection_bar(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    stage_rect: Rect,
+    state: &mut OcrWindowState,
+    vp_ctx: &egui::Context,
+    action: &mut Option<OcrAction>,
+) {
+    let count = state.selected_lines.len();
+    if count == 0 {
+        return;
+    }
+    let copied = state
+        .copied_selection_at
+        .is_some_and(|at| at.elapsed() < COPY_FEEDBACK_TTL);
+    let label = format!("已选 {count} 行");
+    let copy_label = if copied { "已复制" } else { "复制" };
+    let font = FontId::proportional(11.5);
+    let label_galley = painter.layout_no_wrap(label, font.clone(), theme::TEXT);
+    let copy_galley = painter.layout_no_wrap(copy_label.to_string(), font, Color32::WHITE);
+    let icon_w = 12.0_f32;
+    let icon_gap = 4.0_f32;
+    let btn_pad_x = 8.0_f32;
+    let copy_btn_w = btn_pad_x * 2.0 + icon_w + icon_gap + copy_galley.size().x;
+    let btn_h = 24.0_f32;
+    let clear_size = 22.0_f32;
+    let pad = 8.0_f32;
+    let gap = 8.0_f32;
+    let bar_h = 32.0_f32;
+    let total_w = pad + label_galley.size().x + gap + copy_btn_w + 6.0 + clear_size + pad;
+    let bar_w = total_w.min((stage_rect.width() - 8.0).max(120.0));
+    let bar_x = (stage_rect.center().x - bar_w / 2.0).clamp(
+        stage_rect.left() + 4.0,
+        (stage_rect.right() - bar_w - 4.0).max(stage_rect.left() + 4.0),
+    );
+    let bar_y = (stage_rect.bottom() - bar_h - 8.0).max(stage_rect.top() + 4.0);
+    let bar_rect = Rect::from_min_size(Pos2::new(bar_x, bar_y), Vec2::new(bar_w, bar_h));
+
+    painter.rect_filled(
+        bar_rect,
+        CornerRadius::same(10),
+        Color32::from_rgba_unmultiplied(18, 20, 27, 238),
+    );
+    painter.rect_stroke(
+        bar_rect,
+        CornerRadius::same(10),
+        Stroke::new(1.0, theme::ACCENT_BORDER),
+        StrokeKind::Inside,
+    );
+
+    let cy = bar_rect.center().y;
+    let mut x = bar_rect.left() + pad;
+    painter.galley(
+        Pos2::new(x, cy - label_galley.size().y / 2.0),
+        label_galley.clone(),
+        theme::TEXT,
+    );
+    x += label_galley.size().x + gap;
+
+    let copy_rect = Rect::from_min_size(
+        Pos2::new(x, cy - btn_h / 2.0),
+        Vec2::new(copy_btn_w, btn_h),
+    );
+    let copy_resp = ui.interact(
+        copy_rect,
+        ui.make_persistent_id("ocr_preview_copy_sel"),
+        Sense::click(),
+    );
+    let copy_resp = copy_resp.on_hover_cursor(CursorIcon::PointingHand);
+    let copy_fill = if copied {
+        theme::SUCCESS
+    } else if copy_resp.hovered() {
+        theme::ACCENT_HOVER
+    } else {
+        theme::ACCENT
+    };
+    painter.rect_filled(copy_rect, CornerRadius::same(7), copy_fill);
+    let copy_fg = Color32::WHITE;
+    draw_icon(
+        painter,
+        Rect::from_center_size(
+            Pos2::new(copy_rect.left() + btn_pad_x + icon_w / 2.0, cy),
+            Vec2::splat(icon_w),
+        ),
+        if copied { Icon::Check } else { Icon::Copy },
+        copy_fg,
+        1.6,
+    );
+    painter.galley(
+        Pos2::new(
+            copy_rect.left() + btn_pad_x + icon_w + icon_gap,
+            cy - copy_galley.size().y / 2.0,
+        ),
+        copy_galley,
+        copy_fg,
+    );
+    if copy_resp.clicked() {
+        copy_selected_lines(state, vp_ctx, action);
+    }
+    let _ = copy_resp.on_hover_text("复制所选文本 (Ctrl+C)");
+    x += copy_btn_w + 6.0;
+
+    let clear_rect = Rect::from_center_size(Pos2::new(x + clear_size / 2.0, cy), Vec2::splat(clear_size));
+    let clear_resp = ui.interact(
+        clear_rect,
+        ui.make_persistent_id("ocr_preview_clear_sel"),
+        Sense::click(),
+    );
+    let clear_resp = clear_resp.on_hover_cursor(CursorIcon::PointingHand);
+    if clear_resp.hovered() {
+        painter.rect_filled(clear_rect, CornerRadius::same(6), theme::BG_HOVER);
+    }
+    draw_icon(
+        painter,
+        Rect::from_center_size(clear_rect.center(), Vec2::splat(12.0)),
+        Icon::Close,
+        if clear_resp.hovered() {
+            theme::TEXT
+        } else {
+            theme::TEXT_DIM
+        },
+        1.6,
+    );
+    if clear_resp.clicked() {
+        state.selected_lines.clear();
+        state.selection_anchor = None;
+        state.copied_selection_at = None;
+    }
+    let _ = clear_resp.on_hover_text("清除选择");
+}
+
+/// 取原图第 index 个识别框对应的文本：行数未变时以编辑后的文本为准，否则回退原始 OCR 文本。
+fn preview_line_text(state: &OcrWindowState, index: usize) -> Option<String> {
+    let ocr = state.result.as_ref()?;
+    let editable: Vec<&str> = state.editable_text.lines().collect();
+    if editable.len() == ocr.lines.len()
+        && let Some(t) = editable.get(index)
+    {
+        return Some((*t).to_string());
+    }
+    ocr.lines.get(index).map(|l| l.text.clone())
 }
 
 // ───────────────────────── 底部操作栏 ─────────────────────────
@@ -1611,24 +1892,21 @@ fn footer(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
 
-                // 左侧说明：明确复制/导出均以编辑后的文本为准；窗口过窄时隐藏，避免挤压按钮。
+                // 左侧说明：明确复制/导出均以编辑后的文本为准；有选区时提示可复制所选。
                 if inner_w >= 660.0 {
-                    let (info_rect, _) =
-                        ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                    draw_icon(
-                        ui.painter(),
-                        info_rect,
-                        Icon::Info,
-                        theme::TEXT_MUTED,
-                        1.6,
-                    );
-                    ui.add(
-                        Label::new(
-                            RichText::new("编辑后的文本用于复制与导出")
-                                .size(11.0)
-                                .color(theme::TEXT_MUTED),
+                    let sel_count = state.selected_lines.len();
+                    let (tone, text) = if sel_count > 0 {
+                        (
+                            theme::ACCENT_HOVER,
+                            format!("已选 {sel_count} 行 · 按 Ctrl+C 或点击原图下方「复制」"),
                         )
-                        .truncate(),
+                    } else {
+                        (theme::TEXT_MUTED, "编辑后的文本用于复制与导出".to_string())
+                    };
+                    let (info_rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                    draw_icon(ui.painter(), info_rect, Icon::Info, tone, 1.6);
+                    ui.add(
+                        Label::new(RichText::new(text).size(11.0).color(tone)).truncate(),
                     );
                 }
 
@@ -1640,7 +1918,9 @@ fn footer(
                     let copy_resp =
                         action_button(ui, copy_icon, "复制全部", true, can_act, copied_all);
                     if copy_resp.clicked() {
-                        copy_all_text(state, vp_ctx, action, false, should_close);
+                        if copy_all_text(state, vp_ctx, action, false) {
+                            *should_close = true;
+                        }
                     }
                     let _ = copy_resp.on_hover_text(if can_act {
                         "复制全部编辑结果到剪贴板 (Ctrl+Shift+C)"
@@ -1652,7 +1932,9 @@ fn footer(
                     let close_resp =
                         action_button(ui, Icon::Copy, "复制全部并关闭", false, can_act, false);
                     if close_resp.clicked() {
-                        copy_all_text(state, vp_ctx, action, true, should_close);
+                        if copy_all_text(state, vp_ctx, action, true) {
+                            *should_close = true;
+                        }
                     }
                     let _ = close_resp.on_hover_text(if can_act {
                         "复制全部编辑结果并关闭窗口"
@@ -1662,14 +1944,8 @@ fn footer(
 
                     // 追加为文字标注（仅从截图/贴图入口打开时出现；追加后关闭）
                     if state.can_append_to_overlay {
-                        let append_resp = action_button(
-                            ui,
-                            Icon::Edit,
-                            "追加为文字标注",
-                            false,
-                            can_act,
-                            false,
-                        );
+                        let append_resp =
+                            action_button(ui, Icon::Edit, "追加为文字标注", false, can_act, false);
                         if append_resp.clicked() {
                             *action = Some(OcrAction::AppendAsTextAnnotation(
                                 state.editable_text.clone(),
@@ -1708,9 +1984,7 @@ fn footer(
                             }
                             Err(e) => {
                                 set_notice(state, NoticeTone::Error, "导出 TXT 失败");
-                                *action = Some(OcrAction::Toast(format!(
-                                    "导出 TXT 失败: {e}"
-                                )));
+                                *action = Some(OcrAction::Toast(format!("导出 TXT 失败: {e}")));
                             }
                         }
                     }
@@ -1734,10 +2008,14 @@ fn action_button(
         theme::TEXT_FAINT
     } else if primary {
         Color32::WHITE
+    } else if success {
+        theme::SUCCESS
     } else {
         theme::TEXT
     };
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, text_color);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, text_color);
     let pad_x = 10.0;
     let icon_w = 16.0;
     let gap = 6.0;
@@ -1774,6 +2052,11 @@ fn action_button(
         } else {
             (theme::ACCENT_HOVER, Color32::WHITE)
         }
+    } else if success {
+        (
+            blend_color(theme::BG_CARD, theme::SUCCESS, 0.16),
+            theme::SUCCESS,
+        )
     } else if pressed {
         (theme::BG_PRESSED, theme::TEXT)
     } else if hovered {
@@ -1786,7 +2069,11 @@ fn action_button(
     p.rect_filled(rect, cr, fill);
     if !primary || !enabled || success {
         let stroke = if success {
-            blend_color(theme::SUCCESS, Color32::WHITE, 0.28)
+            if primary {
+                blend_color(theme::SUCCESS, Color32::WHITE, 0.28)
+            } else {
+                blend_color(theme::BORDER_SOFT, theme::SUCCESS, 0.55)
+            }
         } else if primary {
             blend_color(theme::ACCENT, theme::BG_PANEL, 0.25)
         } else {
@@ -1817,7 +2104,10 @@ fn action_button(
     );
     draw_icon(p, icon_rect, icon, fg, 1.6);
     p.galley(
-        Pos2::new(start_x + icon_w + gap, rect.center().y - galley.size().y / 2.0),
+        Pos2::new(
+            start_x + icon_w + gap,
+            rect.center().y - galley.size().y / 2.0,
+        ),
         galley,
         fg,
     );
@@ -1831,33 +2121,43 @@ fn copy_all_text(
     vp_ctx: &egui::Context,
     action: &mut Option<OcrAction>,
     close_after: bool,
-    should_close: &mut bool,
-) {
+) -> bool {
     if state.is_loading || state.editable_text.trim().is_empty() {
-        return;
+        return false;
     }
     let text = state.editable_text.clone();
     let lines = count_lines(&text);
     let chars = count_chars(&text);
-    vp_ctx.copy_text(text);
-
-    let now = Instant::now();
-    state.copied_all_at = Some(now);
-    state.copied_line_at = None;
-    let msg = if close_after {
-        format!("已复制 {lines} 行 / {chars} 字符到剪贴板，窗口已关闭")
-    } else {
-        format!("已复制 {lines} 行 / {chars} 字符到剪贴板")
-    };
-    set_notice(
-        state,
-        NoticeTone::Success,
-        format!("已复制 {lines} 行 / {chars} 字符到剪贴板"),
-    );
-    *action = Some(OcrAction::Toast(msg));
-    if close_after {
-        *should_close = true;
+    let mut close_window = false;
+    match write_text_to_clipboard(&text) {
+        Ok(()) => {
+            let now = Instant::now();
+            state.copied_all_at = Some(now);
+            state.copied_line_at = None;
+            let msg = if close_after {
+                format!("已复制 {lines} 行 / {chars} 字符到剪贴板，窗口已关闭")
+            } else {
+                format!("已复制 {lines} 行 / {chars} 字符到剪贴板")
+            };
+            set_notice(
+                state,
+                NoticeTone::Success,
+                format!("已复制 {lines} 行 / {chars} 字符到剪贴板"),
+            );
+            *action = Some(OcrAction::Toast(msg));
+            if close_after {
+                close_window = true;
+            }
+        }
+        Err(e) => {
+            state.copied_all_at = None;
+            let msg = format!("复制失败：{e}。请关闭占用剪贴板的程序后重试");
+            set_notice(state, NoticeTone::Error, msg.clone());
+            *action = Some(OcrAction::Toast(msg));
+        }
     }
+    vp_ctx.request_repaint();
+    close_window
 }
 
 fn copy_single_line(
@@ -1871,14 +2171,69 @@ fn copy_single_line(
         return;
     }
     let chars = count_chars(line);
-    vp_ctx.copy_text(line.to_string());
-    let now = Instant::now();
-    state.copied_line_at = Some((index, now));
-    state.copied_all_at = None;
-    state.selected_line = Some(index);
-    let msg = format!("已复制第 {} 行 / {} 字符到剪贴板", index + 1, chars);
-    set_notice(state, NoticeTone::Success, msg.clone());
-    *action = Some(OcrAction::Toast(msg));
+    match write_text_to_clipboard(line) {
+        Ok(()) => {
+            let now = Instant::now();
+            state.copied_line_at = Some((index, now));
+            state.copied_all_at = None;
+            state.copied_selection_at = None;
+            state.selected_lines = vec![index];
+            state.selection_anchor = Some(index);
+            let msg = format!("已复制第 {} 行 / {} 字符到剪贴板", index + 1, chars);
+            set_notice(state, NoticeTone::Success, msg.clone());
+            *action = Some(OcrAction::Toast(msg));
+        }
+        Err(e) => {
+            state.copied_line_at = None;
+            let msg = format!("复制第 {} 行失败：{e}", index + 1);
+            set_notice(state, NoticeTone::Error, msg.clone());
+            *action = Some(OcrAction::Toast(msg));
+        }
+    }
+    vp_ctx.request_repaint();
+}
+
+/// 复制原图 / 逐行列表中当前选中的行（按行号顺序以换行拼接）。
+fn copy_selected_lines(
+    state: &mut OcrWindowState,
+    vp_ctx: &egui::Context,
+    action: &mut Option<OcrAction>,
+) {
+    if state.is_loading || state.selected_lines.is_empty() {
+        return;
+    }
+    let mut picked: Vec<String> = Vec::new();
+    for &i in &state.selected_lines {
+        if let Some(text) = preview_line_text(state, i)
+            && !text.is_empty()
+        {
+            picked.push(text);
+        }
+    }
+    if picked.is_empty() {
+        return;
+    }
+    let lines = picked.len();
+    let text = picked.join("\n");
+    let chars = count_chars(&text);
+    match write_text_to_clipboard(&text) {
+        Ok(()) => {
+            let now = Instant::now();
+            state.copied_selection_at = Some(now);
+            state.copied_line_at = None;
+            state.copied_all_at = None;
+            let msg = format!("已复制所选 {lines} 行 / {chars} 字符到剪贴板");
+            set_notice(state, NoticeTone::Success, msg.clone());
+            *action = Some(OcrAction::Toast(msg));
+        }
+        Err(e) => {
+            state.copied_selection_at = None;
+            let msg = format!("复制所选失败：{e}");
+            set_notice(state, NoticeTone::Error, msg.clone());
+            *action = Some(OcrAction::Toast(msg));
+        }
+    }
+    vp_ctx.request_repaint();
 }
 
 fn set_notice(state: &mut OcrWindowState, tone: NoticeTone, text: impl Into<String>) {
@@ -1919,12 +2274,9 @@ fn show_inline_toast(vp_ctx: &egui::Context, state: &mut OcrWindowState) {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(6.0, 0.0);
-                        let (r, _) =
-                            ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                         draw_icon(ui.painter(), r, icon, color, 1.8);
-                        ui.label(
-                            RichText::new(&text).size(12.0).color(theme::TEXT),
-                        );
+                        ui.label(RichText::new(&text).size(12.0).color(theme::TEXT));
                     });
                 });
         });
@@ -1941,20 +2293,13 @@ fn meta_pill(ui: &mut Ui, text: &str) -> Response {
         .corner_radius(CornerRadius::same(7))
         .inner_margin(Margin::symmetric(8, 3))
         .show(ui, |ui| {
-            ui.label(
-                RichText::new(text)
-                    .size(10.8)
-                    .color(theme::TEXT_DIM),
-            );
+            ui.label(RichText::new(text).size(10.8).color(theme::TEXT_DIM));
         })
         .response
 }
 
 fn hrule(ui: &mut Ui, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), 1.0),
-        Sense::hover(),
-    );
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(0), color);
 }
 

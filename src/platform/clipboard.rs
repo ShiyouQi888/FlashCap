@@ -24,6 +24,7 @@ use std::sync::{Mutex, OnceLock};
 // 剪贴板格式常量（与 Win32 定义一致）
 const CF_BITMAP: u32 = 2;
 const CF_DIB: u32 = 8;
+const CF_UNICODETEXT: u32 = 13;
 const CF_DIBV5: u32 = 17;
 const CF_HDROP: u32 = 15;
 
@@ -107,7 +108,11 @@ fn extract_channel(v: u32, mask: u32) -> u8 {
     }
     let shift = mask.trailing_zeros();
     let bits = (mask >> shift).count_ones();
-    let max = if bits >= 32 { u32::MAX } else { (1u32 << bits) - 1 };
+    let max = if bits >= 32 {
+        u32::MAX
+    } else {
+        (1u32 << bits) - 1
+    };
     let raw = (v & mask) >> shift;
     ((raw as u64 * 255) / max.max(1) as u64) as u8
 }
@@ -179,7 +184,8 @@ pub fn decode_dib(bytes: &[u8]) -> Result<RgbaImage, String> {
     let mut any_alpha = false;
     for y in 0..h {
         let src_y = if top_down { y } else { h - 1 - y };
-        let row = &bytes[pixel_offset + src_y * stride..pixel_offset + src_y * stride + w_usize * bytes_pp];
+        let row = &bytes
+            [pixel_offset + src_y * stride..pixel_offset + src_y * stride + w_usize * bytes_pp];
         let dst_row = &mut out[y * w_usize * 4..(y + 1) * w_usize * 4];
         for x in 0..w_usize {
             let s = &row[x * bytes_pp..(x + 1) * bytes_pp];
@@ -311,10 +317,10 @@ mod win_impl {
     use super::*;
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
-    use windows::Win32::Foundation::{HANDLE, HGLOBAL, GlobalFree};
+    use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
     use windows::Win32::Graphics::Gdi::{
-        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
-        GetDC, GetDIBits, HBITMAP, HGDIOBJ, ReleaseDC,
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, GetDC,
+        GetDIBits, HBITMAP, HGDIOBJ, ReleaseDC,
     };
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable,
@@ -543,6 +549,17 @@ mod win_impl {
         Ok(())
     }
 
+    pub fn write_text_to_clipboard(text: &str) -> Result<(), String> {
+        let _guard = open_with_retry()?;
+        unsafe {
+            EmptyClipboard().map_err(|e| format!("清空剪贴板失败: {e}"))?;
+        }
+        // CF_UNICODETEXT 需要以 UTF-16LE 存储，并包含结尾的空字符。
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes: Vec<u8> = wide.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+        put_bytes(CF_UNICODETEXT, &bytes)
+    }
+
     pub fn read_image_from_clipboard() -> Result<RgbaImage, String> {
         let _guard = open_with_retry()?;
         let png_fmt = register_png_format();
@@ -586,6 +603,11 @@ pub fn write_image_to_clipboard(img: &RgbaImage) -> Result<(), String> {
 }
 
 #[cfg(windows)]
+pub fn write_text_to_clipboard(text: &str) -> Result<(), String> {
+    win_impl::write_text_to_clipboard(text)
+}
+
+#[cfg(windows)]
 pub fn read_image_from_clipboard() -> Result<RgbaImage, String> {
     win_impl::read_image_from_clipboard()
 }
@@ -605,6 +627,15 @@ pub fn write_image_to_clipboard(img: &RgbaImage) -> Result<(), String> {
         .map_err(|e| format!("写入剪贴板失败（可能被其他程序占用）: {e}"))?;
     remember_copied_image(img);
     Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn write_text_to_clipboard(text: &str) -> Result<(), String> {
+    use arboard::Clipboard;
+    let mut clipboard = Clipboard::new().map_err(|e| format!("打开系统剪贴板失败: {e}"))?;
+    clipboard
+        .set_text(text.to_owned())
+        .map_err(|e| format!("写入剪贴板失败（可能被其他程序占用）: {e}"))
 }
 
 #[cfg(not(windows))]
@@ -716,7 +747,10 @@ mod tests {
         // GlobalSize 可能包含对齐/尾部填充：末尾附带零字节时仍应可解码
         let mut padded = png.clone();
         padded.extend_from_slice(&[0u8; 64]);
-        assert_eq!(decode_image_payload(&padded).expect("带尾部填充的 PNG 应可解码"), img);
+        assert_eq!(
+            decode_image_payload(&padded).expect("带尾部填充的 PNG 应可解码"),
+            img
+        );
     }
 
     #[test]
