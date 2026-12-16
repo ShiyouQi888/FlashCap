@@ -964,10 +964,10 @@ fn tb_icon_button(
     };
     draw_icon(
         p,
-        Rect::from_center_size(rect.center(), Vec2::splat(size - 6.0)),
+        Rect::from_center_size(rect.center(), Vec2::splat(size - 7.0)),
         icon,
         color,
-        1.8,
+        2.0,
     );
     resp.on_hover_text(tip)
 }
@@ -992,12 +992,12 @@ fn tb_colors(ui: &mut egui::Ui, session: &mut CaptureSession) {
         RgbaColor::BLACK,
     ];
     for c in palette {
-        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
         let center = rect.center();
         let p = ui.painter();
-        p.circle_filled(center, 6.0, c.to_color32());
+        p.circle_filled(center, 7.5, c.to_color32());
         if session.tool_style.color == c {
-            p.circle_stroke(center, 7.8, Stroke::new(1.7, TB_ACTIVE_FG));
+            p.circle_stroke(center, 9.5, Stroke::new(2.0, TB_ACTIVE_FG));
         }
         if resp.clicked() {
             session.tool_style.color = c;
@@ -1009,7 +1009,7 @@ fn tb_colors(ui: &mut egui::Ui, session: &mut CaptureSession) {
 /// 三档线宽：用不同粗细的短横线表达，不占文字空间。
 fn tb_widths(ui: &mut egui::Ui, session: &mut CaptureSession) {
     for (lbl, w) in [("细", 2.0_f32), ("中", 3.5), ("粗", 6.0)] {
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(22.0, 26.0), Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(26.0, 32.0), Sense::click());
         let p = ui.painter();
         let selected = (session.tool_style.stroke_width - w).abs() < 0.5;
         if selected {
@@ -1019,7 +1019,7 @@ fn tb_widths(ui: &mut egui::Ui, session: &mut CaptureSession) {
         }
         let y = rect.center().y;
         p.line_segment(
-            [Pos2::new(rect.min.x + 5.0, y), Pos2::new(rect.max.x - 5.0, y)],
+            [Pos2::new(rect.min.x + 6.0, y), Pos2::new(rect.max.x - 6.0, y)],
             Stroke::new(w, if selected { TB_ACTIVE_FG } else { TB_FG }),
         );
         if resp.clicked() {
@@ -1031,7 +1031,7 @@ fn tb_widths(ui: &mut egui::Ui, session: &mut CaptureSession) {
 
 /// 紧凑文字胶囊：用于字号 / 马赛克块档位等小尺寸选项。
 fn tb_text_chip(ui: &mut egui::Ui, label: &str, selected: bool, tip: &str, width: f32) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 26.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
     let p = ui.painter();
     if selected {
         p.rect_filled(rect, CornerRadius::same(4), TB_ACTIVE_BG);
@@ -1042,7 +1042,7 @@ fn tb_text_chip(ui: &mut egui::Ui, label: &str, selected: bool, tip: &str, width
         rect.center(),
         Align2::CENTER_CENTER,
         label,
-        FontId::proportional(11.5),
+        FontId::proportional(13.0),
         if selected { TB_ACTIVE_FG } else { TB_FG },
     );
     let clicked = resp.clicked();
@@ -1052,12 +1052,12 @@ fn tb_text_chip(ui: &mut egui::Ui, label: &str, selected: bool, tip: &str, width
 
 /// 填充开关：空心 / 带淡蓝填充的小方块。
 fn tb_fill_chip(ui: &mut egui::Ui, filled: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
     let p = ui.painter();
     if resp.hovered() {
         p.rect_filled(rect, CornerRadius::same(5), TB_HOVER_BG);
     }
-    let inner = rect.shrink(6.0);
+    let inner = rect.shrink(7.0);
     if filled {
         p.rect_filled(inner, CornerRadius::same(2), TB_ACTIVE_BG);
     }
@@ -1079,16 +1079,12 @@ fn render_floating_toolbar(
     session: &mut CaptureSession,
 ) -> Option<OverlayAction> {
     let mut action: Option<OverlayAction> = None;
-    let btn = 26.0_f32;
-    let bar_h = 40.0_f32;
-    let tb_w = 940.0_f32.min(screen_rect.width() - 16.0);
+    let btn = 32.0_f32;
+    let bar_h = 48.0_f32;
 
-    // 相对选区水平居中；pivot 设为 CENTER_TOP，fixed_pos 即工具条顶部中心。
-    let sel_center_x = (sel_screen.min.x + sel_screen.max.x) * 0.5;
-    let preferred_x = sel_center_x.clamp(
-        screen_rect.min.x + tb_w * 0.5 + 8.0,
-        (screen_rect.max.x - tb_w * 0.5 - 8.0).max(screen_rect.min.x + tb_w * 0.5 + 8.0),
-    );
+    // 相对选区水平居中：pivot=CENTER_TOP 让 fixed_pos 指向工具条顶部中心；
+    // constrain_to(screen_rect) 让 egui 按工具条真实宽度夹取，避免手动估宽导致偏移或溢出。
+    let preferred_x = (sel_screen.min.x + sel_screen.max.x) * 0.5;
     let preferred_y = if sel_screen.max.y + bar_h + 12.0 <= screen_rect.max.y {
         sel_screen.max.y + 8.0
     } else if sel_screen.min.y - bar_h - 12.0 >= screen_rect.min.y {
@@ -1098,6 +1094,7 @@ fn render_floating_toolbar(
     };
 
     egui::Area::new(egui::Id::unique("flashcap_capture_toolbar"))
+        .constrain_to(screen_rect.shrink(6.0))
         .pivot(Align2::CENTER_TOP)
         .fixed_pos(Pos2::new(preferred_x, preferred_y))
         .order(egui::Order::Foreground)
@@ -1132,15 +1129,15 @@ fn render_floating_toolbar(
                             }
                         }
 
-                        tb_divider(ui, 26.0);
+                        tb_divider(ui, 32.0);
                         tb_colors(ui, session);
 
                         // 当前工具的紧凑属性：随工具切换，避免常驻的第二行
                         match session.active_tool {
                             AnnotationTool::Mosaic => {
-                                tb_divider(ui, 26.0);
+                                tb_divider(ui, 32.0);
                                 let mode = if session.tool_style.mosaic_rect_mode { "框" } else { "涂" };
-                                if tb_text_chip(ui, mode, false, "切换框选/涂抹打码", 26.0) {
+                                if tb_text_chip(ui, mode, false, "切换框选/涂抹打码", 32.0) {
                                     session.tool_style.mosaic_rect_mode = !session.tool_style.mosaic_rect_mode;
                                 }
                                 for (lbl, sz) in [("细", 8u32), ("中", 14), ("粗", 22)] {
@@ -1149,21 +1146,21 @@ fn render_floating_toolbar(
                                         lbl,
                                         session.tool_style.mosaic_block_size == sz,
                                         "马赛克块大小",
-                                        20.0,
+                                        26.0,
                                     ) {
                                         session.tool_style.mosaic_block_size = sz;
                                     }
                                 }
                             }
                             AnnotationTool::Text => {
-                                tb_divider(ui, 26.0);
+                                tb_divider(ui, 32.0);
                                 for sz in [16.0_f32, 20.0, 28.0, 36.0] {
                                     if tb_text_chip(
                                         ui,
                                         &format!("{}", sz as u32),
                                         (session.tool_style.font_size - sz).abs() < 0.5,
                                         "文字字号",
-                                        22.0,
+                                        28.0,
                                     ) {
                                         session.tool_style.font_size = sz;
                                     }
@@ -1173,19 +1170,19 @@ fn render_floating_toolbar(
                                 }
                             }
                             AnnotationTool::Rect | AnnotationTool::Ellipse => {
-                                tb_divider(ui, 26.0);
+                                tb_divider(ui, 32.0);
                                 tb_widths(ui, session);
                                 if tb_fill_chip(ui, session.tool_style.fill_enabled) {
                                     session.tool_style.fill_enabled = !session.tool_style.fill_enabled;
                                 }
                             }
                             _ => {
-                                tb_divider(ui, 26.0);
+                                tb_divider(ui, 32.0);
                                 tb_widths(ui, session);
                             }
                         }
 
-                        tb_divider(ui, 26.0);
+                        tb_divider(ui, 32.0);
 
                         // 撤销 / 重做 / 删除 / 图层
                         if tb_icon_button(ui, Icon::Undo, "撤销 (Ctrl+Z)", false, session.annotations.undo_count() > 0, btn, None).clicked() {
@@ -1204,7 +1201,7 @@ fn render_floating_toolbar(
                             session.annotations.send_selected_backward();
                         }
 
-                        tb_divider(ui, 26.0);
+                        tb_divider(ui, 32.0);
 
                         // 水印 / OCR / 滚动 / 贴图 / 录制 / 保存 / 快速保存
                         if tb_icon_button(ui, Icon::Watermark, "水印开关（详细参数在设置中心）", session.watermark.enabled, true, btn, None).clicked() {
@@ -1235,7 +1232,7 @@ fn render_floating_toolbar(
                             action = Some(OverlayAction::SaveQuickOrDialog { quick: true });
                         }
 
-                        tb_divider(ui, 26.0);
+                        tb_divider(ui, 32.0);
 
                         // 取消（红叉）/ 确认复制（绿勾），对齐参考图的收尾操作
                         if tb_icon_button(ui, Icon::Close, "取消退出 (Esc)", false, true, btn, Some(TB_CANCEL)).clicked() {
