@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="assets/flashcap-logo.png" alt="FlashCap 标志" width="680">
+  <img src="assets/flashcap-logo-full.png" alt="FlashCap 标志" width="680">
   <p><strong>Windows 截图、标注与轻量录屏工具</strong></p>
   <p>Capture · Annotate · Record · Organize</p>
   <p>
