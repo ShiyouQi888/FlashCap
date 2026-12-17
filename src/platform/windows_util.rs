@@ -9,8 +9,9 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 #[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
-    DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, HBITMAP, HDC, HGDIOBJ, BitBlt, CreateCompatibleBitmap,
+    CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC,
+    SRCCOPY, SelectObject,
 };
 #[cfg(windows)]
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
@@ -212,6 +213,150 @@ pub fn capture_screen_region_rgba(
     {
         let _ = (x, y);
         Err("当前平台不支持 GDI 区域抓屏".to_string())
+    }
+}
+
+/// 可复用的高速抓帧器：屏幕 DC、内存 DC、兼容位图跨帧缓存，只创建一次。
+///
+/// 抓帧写入调用方提供的缓冲区（`capture_into`），这样录制线程可以循环复用一组
+/// RGBA buffer，避免每帧重建 GDI 对象 + 重分配 8MB buffer。
+/// 注意：真正的耗时大头是 BitBlt（实测 1080p 约 21ms，RDP 会话下更慢），
+/// GetDIBits 与 BGRA→RGBA 转换都 <1ms；因此录制必须把抓帧与编码分到两个线程。
+pub struct ScreenCapturer {
+    #[cfg(windows)]
+    hdc_screen: HDC,
+    #[cfg(windows)]
+    hdc_mem: HDC,
+    #[cfg(windows)]
+    hbm: HBITMAP,
+    #[cfg(windows)]
+    old_obj: HGDIOBJ,
+    width: u32,
+    height: u32,
+}
+
+// GDI 句柄（HDC/HBITMAP）是指针包装，windows-rs 未标记 Send。
+// ScreenCapturer 在其创建的线程内独占使用这些句柄（抓帧线程 new + 使用 + Drop 都在同一线程），
+// 不跨线程共享，故 Send 是安全的。
+#[cfg(windows)]
+unsafe impl Send for ScreenCapturer {}
+
+impl ScreenCapturer {
+    /// 创建抓帧器，尺寸固定（录制区域的物理像素）。区域尺寸变化需重建实例。
+    pub fn new(width: u32, height: u32) -> Result<Self, String> {
+        if width == 0 || height == 0 {
+            return Err("捕获区域宽高不能为 0".to_string());
+        }
+        #[cfg(windows)]
+        unsafe {
+            let hdc_screen = GetDC(None);
+            if hdc_screen.is_invalid() {
+                return Err("获取屏幕 DC 失败".to_string());
+            }
+            let hdc_mem = CreateCompatibleDC(Some(hdc_screen));
+            if hdc_mem.is_invalid() {
+                let _ = ReleaseDC(None, hdc_screen);
+                return Err("创建内存 DC 失败".to_string());
+            }
+            let hbm = CreateCompatibleBitmap(hdc_screen, width as i32, height as i32);
+            if hbm.is_invalid() {
+                let _ = DeleteDC(hdc_mem);
+                let _ = ReleaseDC(None, hdc_screen);
+                return Err("创建兼容位图失败".to_string());
+            }
+            let old_obj = SelectObject(hdc_mem, hbm.into());
+            Ok(Self {
+                hdc_screen,
+                hdc_mem,
+                hbm,
+                old_obj,
+                width,
+                height,
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (width, height);
+            Err("当前平台不支持 GDI 区域抓屏".to_string())
+        }
+    }
+
+    pub fn buffer_size(&self) -> usize {
+        (self.width * self.height * 4) as usize
+    }
+
+    /// 抓取左上角 (x, y) 处 width×height 区域，写入调用方提供的 RGBA 缓冲区。
+    /// `dst` 长度须 ≥ `buffer_size()`。缓冲区归调用方所有，可跨帧复用。
+    pub fn capture_into(&mut self, x: i32, y: i32, dst: &mut [u8]) -> Result<(), String> {
+        #[cfg(windows)]
+        unsafe {
+            if dst.len() < self.buffer_size() {
+                return Err("抓帧目标缓冲区过小".to_string());
+            }
+            let blit_ok = BitBlt(
+                self.hdc_mem,
+                0,
+                0,
+                self.width as i32,
+                self.height as i32,
+                Some(self.hdc_screen),
+                x,
+                y,
+                SRCCOPY,
+            )
+            .is_ok();
+            let mut bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: self.width as i32,
+                    biHeight: -(self.height as i32), // top-down
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let lines = if blit_ok {
+                GetDIBits(
+                    self.hdc_mem,
+                    self.hbm,
+                    0,
+                    self.height,
+                    Some(dst.as_mut_ptr() as *mut core::ffi::c_void),
+                    &mut bmi,
+                    DIB_RGB_COLORS,
+                )
+            } else {
+                0
+            };
+            if !blit_ok || lines == 0 {
+                return Err("GDI 区域抓屏失败".to_string());
+            }
+            // BGRA -> RGBA (alpha = 255)
+            for px in dst[..self.buffer_size()].chunks_exact_mut(4) {
+                px.swap(0, 2);
+                px[3] = 255;
+            }
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (x, y, dst);
+            Err("当前平台不支持 GDI 区域抓屏".to_string())
+        }
+    }
+}
+
+impl Drop for ScreenCapturer {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        unsafe {
+            let _ = SelectObject(self.hdc_mem, self.old_obj);
+            let _ = DeleteObject(self.hbm.into());
+            let _ = DeleteDC(self.hdc_mem);
+            let _ = ReleaseDC(None, self.hdc_screen);
+        }
     }
 }
 

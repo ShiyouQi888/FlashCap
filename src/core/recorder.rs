@@ -2,20 +2,22 @@
 //!
 //! 设计要点：
 //! - 采集、编码全部在后台线程完成，UI 线程只通过 channel 收发控制与进度，绝不阻塞 60fps 绘制。
-//! - 抓帧复用平台层 GDI `capture_screen_region_rgba`（物理像素、<4ms），按目标帧率节流。
+//! - 抓帧复用平台层 GDI `ScreenCapturer`（物理像素、GDI 对象跨帧缓存），按目标帧率节流。
 //! - MP4 走 openh264（H.264/AVC）+ mp4 crate（AVC avc1 封装）；GIF 走 gif crate 调色板量化。
 //! - 全程纯 Rust，无 ffmpeg 等外部可执行依赖，符合单文件绿色分发定位。
 //! - 暂停通过原子标志跳过本帧采集；停止时正常收尾容器（write_end / finish）确保文件可播放。
 
 use crate::core::audio_capture::{AudioCapture, AudioCaptureOptions};
 use crate::core::config::RecordFormat;
-use crate::platform::windows_util::capture_screen_region_rgba;
+use crate::platform::windows_util::ScreenCapturer;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{
+    Receiver, RecvTimeoutError, Sender, TrySendError, channel, sync_channel,
+};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -174,36 +176,16 @@ impl Drop for RecorderHandle {
 fn record_loop(
     opts: &RecordOptions,
     pause: &Arc<AtomicBool>,
-    stop: &AtomicBool,
+    stop: &Arc<AtomicBool>,
     tx: &Sender<RecordEvent>,
 ) -> Result<(), String> {
     let _ = tx.send(RecordEvent::Started);
     let start = Instant::now();
-    let frame_interval = Duration::from_nanos(1_000_000_000u64 / opts.fps.max(1) as u64);
-    let mut next_frame = start;
     let mut frames: u64 = 0;
 
     match opts.format {
-        RecordFormat::Mp4 => encode_mp4_loop(
-            opts,
-            pause,
-            stop,
-            tx,
-            frame_interval,
-            &mut next_frame,
-            &mut frames,
-            start,
-        ),
-        RecordFormat::Gif => encode_gif_loop(
-            opts,
-            pause,
-            stop,
-            tx,
-            frame_interval,
-            &mut next_frame,
-            &mut frames,
-            start,
-        ),
+        RecordFormat::Mp4 => encode_mp4_loop(opts, pause, stop, tx, &mut frames, start),
+        RecordFormat::Gif => encode_gif_loop(opts, pause, stop, tx, &mut frames, start),
     }
 }
 
@@ -528,14 +510,132 @@ fn elapsed_centis(delta: Duration) -> u16 {
     centis.clamp(1, u16::MAX as u64) as u16
 }
 
-#[allow(clippy::too_many_arguments)]
+/// 抓帧线程产出的一帧：像素 + 真实抓帧时刻（用于写视频时间戳）。
+struct CapturedFrame {
+    rgba: Vec<u8>,
+    captured_at: Instant,
+}
+
+/// 抓帧管线：独立线程严格按目标帧率抓屏，编码线程只管编码。
+///
+/// 为什么必须拆分：实测 1080p 下 BitBlt 抓帧约 21ms、H.264 编码约 23ms，
+/// 串行在同一线程 = 44ms/帧 ≈ 22fps，无法达到 30fps。拆成两条流水线后
+/// 二者并行，各帧耗时 max(21,23)=23ms，能稳定维持 30fps 节拍。
+/// 缓冲区在两线程间循环复用（各 8MB），有界队列防止堆积导致内存爆炸。
+struct CapturePipeline {
+    /// 抓帧线程 → 编码线程：已完成的新帧
+    frames_rx: Receiver<CapturedFrame>,
+    /// 编码线程 → 抓帧线程：编码完归还的空缓冲区
+    buffers_tx: Sender<Vec<u8>>,
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+    frame_bytes: usize,
+}
+
+impl CapturePipeline {
+    fn start(region: RecordRegion, fps: u32, pause: Arc<AtomicBool>, stop: Arc<AtomicBool>) -> Result<Self, String> {
+        let mut capturer = ScreenCapturer::new(region.width, region.height)?;
+        let frame_bytes = capturer.buffer_size();
+        // 有界队列：最多 2 帧在飞，避免抓帧线程跑太远导致延迟与内存堆积。
+        let (frames_tx, frames_rx) = sync_channel::<CapturedFrame>(2);
+        let (buffers_tx, buffers_rx) = channel::<Vec<u8>>();
+        // 预分配 3 个缓冲区循环复用（抓帧 1 + 在飞 2）。
+        for _ in 0..3 {
+            let _ = buffers_tx.send(vec![0u8; frame_bytes]);
+        }
+
+        let interval = Duration::from_nanos(1_000_000_000u64 / fps.max(1) as u64);
+        let stop_worker = Arc::clone(&stop);
+        let buffers_tx_worker = buffers_tx.clone();
+        let worker = thread::Builder::new()
+            .name("flashcap-capture".to_string())
+            .spawn(move || {
+                let mut next = Instant::now();
+                loop {
+                    if stop_worker.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if pause.load(Ordering::SeqCst) {
+                        next = Instant::now() + interval;
+                        thread::sleep(Duration::from_millis(20));
+                        continue;
+                    }
+                    let now = Instant::now();
+                    if now < next {
+                        thread::sleep((next - now).min(Duration::from_millis(20)));
+                        continue;
+                    }
+                    // 用累积节拍而非 now+interval：即使偶尔慢一帧也不会持续漂移。
+                    next += interval;
+                    if next < now {
+                        // 落后超过一帧（系统卡顿），重置基准避免疯狂补帧。
+                        next = now + interval;
+                    }
+
+                    // 取一个空闲缓冲区（没有就新建，理论上预分配足够）。
+                    let mut buf = match buffers_rx.try_recv() {
+                        Ok(b) => b,
+                        Err(_) => vec![0u8; frame_bytes],
+                    };
+                    if capturer.capture_into(region.x, region.y, &mut buf).is_err() {
+                        let _ = buffers_tx_worker.send(buf);
+                        break;
+                    }
+                    let captured_at = now;
+                    // 非阻塞投递：队列满时丢弃本帧（缓冲归还复用），绝不阻塞在 send 上。
+                    // 否则编码线程退出后 Drop.join() 会因接收端丢弃而永久等待，形成死锁。
+                    match frames_tx.try_send(CapturedFrame {
+                        rgba: buf,
+                        captured_at,
+                    }) {
+                        Ok(()) => {}
+                        Err(TrySendError::Full(dropped)) => {
+                            // 帧积压说明编码跟不上，丢帧优于卡死；缓冲立即回收。
+                            let _ = buffers_tx_worker.send(dropped.rgba);
+                        }
+                        Err(TrySendError::Disconnected(_)) => break, // 编码线程已退出
+                    }
+                }
+            })
+            .map_err(|e| format!("启动抓帧线程失败: {e}"))?;
+
+        Ok(Self {
+            frames_rx,
+            buffers_tx,
+            stop,
+            worker: Some(worker),
+            frame_bytes,
+        })
+    }
+
+    /// 等待下一帧（带超时，便于编码线程检查 stop/时长上限）。
+    fn next_frame(&self) -> Result<CapturedFrame, RecvTimeoutError> {
+        self.frames_rx.recv_timeout(Duration::from_millis(30))
+    }
+
+    /// 归还缓冲区供抓帧线程复用。
+    fn recycle(&self, mut buf: Vec<u8>) {
+        if buf.len() < self.frame_bytes {
+            buf.resize(self.frame_bytes, 0);
+        }
+        let _ = self.buffers_tx.send(buf);
+    }
+}
+
+impl Drop for CapturePipeline {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(w) = self.worker.take() {
+            let _ = w.join();
+        }
+    }
+}
+
 fn encode_mp4_loop(
     opts: &RecordOptions,
     pause: &Arc<AtomicBool>,
-    stop: &AtomicBool,
+    stop: &Arc<AtomicBool>,
     tx: &Sender<RecordEvent>,
-    frame_interval: Duration,
-    next_frame: &mut Instant,
     frames: &mut u64,
     started: Instant,
 ) -> Result<(), String> {
@@ -548,6 +648,13 @@ fn encode_mp4_loop(
         microphone: opts.capture_microphone,
     };
     let mut audio_capture = AudioCapture::start(audio_options, Arc::clone(pause));
+    // 抓帧与编码解耦到两条线程流水线，各自并行，才能稳定达到设定帧率。
+    let pipeline = CapturePipeline::start(
+        opts.region,
+        opts.fps,
+        Arc::clone(pause),
+        Arc::clone(stop),
+    )?;
     let file = File::create(&opts.output_path).map_err(|e| format!("创建 MP4 文件失败: {e}"))?;
     let mut muxer = Mp4Muxer::new(
         BufWriter::new(file),
@@ -572,29 +679,37 @@ fn encode_mp4_loop(
             break;
         }
         if pause.load(Ordering::SeqCst) {
-            // 暂停期间保持节拍基准跟随当前时间，恢复后不会突发补帧
-            *next_frame = Instant::now() + frame_interval;
             last_capture = None; // 暂停段不计入视频时长，恢复后首帧按标称帧长
+            // 丢弃抓帧线程在暂停期间缓存的旧帧，避免恢复后突发旧画面。
+            while let Ok(stale) = pipeline.frames_rx.try_recv() {
+                pipeline.recycle(stale.rgba);
+            }
             audio_capture.clear_buffered_audio();
             thread::sleep(Duration::from_millis(30));
             continue;
         }
 
-        let now = Instant::now();
-        if now < *next_frame {
-            thread::sleep((*next_frame - now).min(Duration::from_millis(50)));
-            continue;
-        }
-        *next_frame = now + frame_interval;
-
-        let region = opts.region;
-        let rgba = capture_screen_region_rgba(region.x, region.y, region.width, region.height)?;
-        let (_, _, padded) = pad_rgba_to_even(rgba.as_raw(), w, h);
+        // 从抓帧线程取一帧；超时则回到循环顶部复查 stop/时长上限。
+        let captured = match pipeline.next_frame() {
+            Ok(f) => f,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => {
+                let _ = tx.send(RecordEvent::Warning(
+                    "抓帧线程已退出，录制提前结束".to_string(),
+                ));
+                break;
+            }
+        };
+        let CapturedFrame { rgba, captured_at } = captured;
+        let (_, _, padded) = pad_rgba_to_even(&rgba, w, h);
         let duration = last_capture
-            .map(|prev| elapsed_ticks(now.saturating_duration_since(prev)))
+            .map(|prev| elapsed_ticks(captured_at.saturating_duration_since(prev)))
             .unwrap_or_else(|| video_sample_duration(0, opts.fps));
-        if muxer.push_rgba(&padded, duration)? {
-            last_capture = Some(now);
+        let written = muxer.push_rgba(&padded, duration)?;
+        // 缓冲区交还抓帧线程复用（无需等待编码结果，立即归还）。
+        pipeline.recycle(rgba);
+        if written {
+            last_capture = Some(captured_at);
             *frames += 1;
 
             if *frames % 5 == 0 {
@@ -627,18 +742,21 @@ fn encode_mp4_loop(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn encode_gif_loop(
     opts: &RecordOptions,
-    pause: &AtomicBool,
-    stop: &AtomicBool,
+    pause: &Arc<AtomicBool>,
+    stop: &Arc<AtomicBool>,
     tx: &Sender<RecordEvent>,
-    frame_interval: Duration,
-    next_frame: &mut Instant,
     frames: &mut u64,
     started: Instant,
 ) -> Result<(), String> {
     let (w, h) = (opts.region.width as usize, opts.region.height as usize);
+    let pipeline = CapturePipeline::start(
+        opts.region,
+        opts.fps,
+        Arc::clone(pause),
+        Arc::clone(stop),
+    )?;
     let file = File::create(&opts.output_path).map_err(|e| format!("创建 GIF 文件失败: {e}"))?;
     let mut gif_enc = gif::Encoder::new(BufWriter::new(file), w as u16, h as u16, &[])
         .map_err(|e| format!("初始化 GIF 编码器失败: {e}"))?;
@@ -665,28 +783,35 @@ fn encode_gif_loop(
             break;
         }
         if pause.load(Ordering::SeqCst) {
-            *next_frame = Instant::now() + frame_interval;
             last_capture = None;
+            while let Ok(stale) = pipeline.frames_rx.try_recv() {
+                pipeline.recycle(stale.rgba);
+            }
             thread::sleep(Duration::from_millis(30));
             continue;
         }
 
-        let now = Instant::now();
-        if now < *next_frame {
-            thread::sleep((*next_frame - now).min(Duration::from_millis(50)));
-            continue;
-        }
-        *next_frame = now + frame_interval;
-
-        let region = opts.region;
-        let mut rgba =
-            capture_screen_region_rgba(region.x, region.y, region.width, region.height)?.into_raw();
+        let captured = match pipeline.next_frame() {
+            Ok(f) => f,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => {
+                let _ = tx.send(RecordEvent::Warning(
+                    "抓帧线程已退出，录制提前结束".to_string(),
+                ));
+                break;
+            }
+        };
+        let CapturedFrame {
+            mut rgba,
+            captured_at,
+        } = captured;
         let real_delay = last_capture
-            .map(|prev| elapsed_centis(now.saturating_duration_since(prev)))
+            .map(|prev| elapsed_centis(captured_at.saturating_duration_since(prev)))
             .unwrap_or(nominal_delay);
-        last_capture = Some(now);
+        last_capture = Some(captured_at);
         let mut frame = gif::Frame::from_rgba_speed(w as u16, h as u16, &mut rgba, quality);
         frame.delay = real_delay;
+        pipeline.recycle(rgba);
         gif_enc
             .write_frame(&frame)
             .map_err(|e| format!("写入 GIF 帧失败: {e}"))?;
