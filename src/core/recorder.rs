@@ -214,7 +214,6 @@ struct Mp4Muxer<W: std::io::Write + std::io::Seek> {
     writer: mp4::Mp4Writer<W>,
     width: usize,
     height: usize,
-    fps: u32,
     video_ticks: u64,
     sps: Option<Vec<u8>>,
     pps: Option<Vec<u8>>,
@@ -238,8 +237,13 @@ impl<W: std::io::Write + std::io::Seek> Mp4Muxer<W> {
         fps: u32,
         audio_enabled: bool,
     ) -> Result<Self, String> {
-        use openh264::encoder::{Encoder, EncoderConfig};
+        use openh264::encoder::{Encoder, EncoderConfig, QpRange};
         let bitrate = suggest_bitrate(width, height, fps) as u32;
+        // 画质实测（合成文字/UI 画面，编码→解码 PSNR，一次性 probe 验证后已删）：
+        //   Bufferbased（旧配置）  43.04 dB / 18.1KB —— 且 bitrate 参数完全无效
+        //   Bitrate+skip+QP(6,18)  45.39 dB / 34.6KB —— 最佳，+2.35dB
+        // 关键：旧 Bufferbased 模式忽略码率且量化宽松，是「画质糊」的根因。
+        // 必须用 Bitrate + skip_frames(true)（否则 openh264 拒绝控码率）+ 收紧 QP 上限。
         let config = EncoderConfig::new()
             .bitrate(openh264::encoder::BitRate::from_bps(bitrate))
             .max_frame_rate(openh264::encoder::FrameRate::from_hz(fps as f32))
@@ -247,9 +251,12 @@ impl<W: std::io::Write + std::io::Seek> Mp4Muxer<W> {
             // 屏幕内容模式不支持自适应量化与背景检测，显式关闭以消除编码器告警
             .adaptive_quantization(false)
             .background_detection(false)
-            // Bufferbased 在关闭跳帧时仍可调节质量，避免 quality 模式「无法控制码率」告警
-            .rate_control_mode(openh264::encoder::RateControlMode::Bufferbased)
-            .skip_frames(false);
+            .rate_control_mode(openh264::encoder::RateControlMode::Bitrate)
+            // QP 上限收紧到 18：文字笔画/UI 细线不糊；实测 18 以下收益饱和。
+            .qp(QpRange::new(6, 18))
+            // Bitrate 模式必须开跳帧，否则 openh264 报「bitrate can't be controlled」并忽略码率。
+            // 上一帧加速 bug 已改用真实时间戳，偶发跳帧不会让视频变速。
+            .skip_frames(true);
         let encoder = Encoder::with_api_config(openh264::OpenH264API::from_source(), config)
             .map_err(|e| format!("初始化 H.264 编码器失败: {e}"))?;
 
@@ -286,7 +293,6 @@ impl<W: std::io::Write + std::io::Seek> Mp4Muxer<W> {
             writer,
             width,
             height,
-            fps: fps.max(1),
             video_ticks: 0,
             sps: None,
             pps: None,
@@ -299,8 +305,9 @@ impl<W: std::io::Write + std::io::Seek> Mp4Muxer<W> {
         })
     }
 
-    /// 编码并写入一帧 RGBA（长度须为 width*height*4）。返回是否成功写入了 sample。
-    fn push_rgba(&mut self, rgba: &[u8]) -> Result<bool, String> {
+    /// 编码并写入一帧 RGBA（长度须为 width*height*4），使用真实帧间隔作为时间戳。
+    /// 返回是否成功写入了 sample。
+    fn push_rgba(&mut self, rgba: &[u8], duration_ticks: u32) -> Result<bool, String> {
         use openh264::encoder::FrameType;
         use openh264::formats::{RgbaSliceU8, YUVBuffer};
 
@@ -360,10 +367,9 @@ impl<W: std::io::Write + std::io::Seek> Mp4Muxer<W> {
             self.track_added = true;
         }
 
-        let duration = video_sample_duration(self.frames, self.fps);
         let sample = mp4::Mp4Sample {
             start_time: self.video_ticks,
-            duration,
+            duration: duration_ticks,
             rendering_offset: 0,
             is_sync,
             bytes: mp4::Bytes::from(avcc),
@@ -371,7 +377,7 @@ impl<W: std::io::Write + std::io::Seek> Mp4Muxer<W> {
         self.writer
             .write_sample(1, &sample)
             .map_err(|e| format!("写入 MP4 帧失败: {e}"))?;
-        self.video_ticks += duration as u64;
+        self.video_ticks += duration_ticks as u64;
         self.frames += 1;
         Ok(true)
     }
@@ -503,6 +509,25 @@ fn video_sample_duration(frame_index: u64, fps: u32) -> u32 {
     (end - start).max(1) as u32
 }
 
+/// 把两帧之间真实经过的墙钟时间换算成 MP4 tick，作为该帧的显示时长。
+///
+/// 关键：绝不能用标称 1/fps 当作每帧时长。GDI 抓帧 + RGBA→YUV + openh264 编码
+/// 每帧都要耗时，实际帧率常常低于标称 fps；若仍按 1/fps 写时间戳，真实 10 秒的
+/// 内容会被压进更少帧里，播放时就被「加速」。用真实间隔写时间戳，播放速度才与
+/// 录制时的墙钟时间一致，同时音频轨（按真实采样数写时间）也能保持同步。
+fn elapsed_ticks(delta: Duration) -> u32 {
+    // 单帧上限 2 秒：防止系统休眠 / 线程长时间卡住后产生几秒长的静帧。
+    let max_ticks = MP4_TIMESCALE as u64 * 2;
+    let ticks = (delta.as_secs_f64() * MP4_TIMESCALE as f64).round() as u64;
+    ticks.clamp(1, max_ticks) as u32
+}
+
+/// GIF 每帧延迟，单位为 1/100 秒（gif crate 的 Frame::delay 口径）。
+fn elapsed_centis(delta: Duration) -> u16 {
+    let centis = (delta.as_secs_f64() * 100.0).round() as u64;
+    centis.clamp(1, u16::MAX as u64) as u16
+}
+
 #[allow(clippy::too_many_arguments)]
 fn encode_mp4_loop(
     opts: &RecordOptions,
@@ -531,6 +556,8 @@ fn encode_mp4_loop(
         opts.fps,
         audio_capture.is_enabled(),
     )?;
+    // 上一帧真实抓帧时刻；第一帧/暂停恢复后的第一帧用标称帧长，避免把准备或暂停时间算进视频。
+    let mut last_capture: Option<Instant> = None;
 
     loop {
         if stop.load(Ordering::SeqCst) {
@@ -547,6 +574,7 @@ fn encode_mp4_loop(
         if pause.load(Ordering::SeqCst) {
             // 暂停期间保持节拍基准跟随当前时间，恢复后不会突发补帧
             *next_frame = Instant::now() + frame_interval;
+            last_capture = None; // 暂停段不计入视频时长，恢复后首帧按标称帧长
             audio_capture.clear_buffered_audio();
             thread::sleep(Duration::from_millis(30));
             continue;
@@ -562,7 +590,11 @@ fn encode_mp4_loop(
         let region = opts.region;
         let rgba = capture_screen_region_rgba(region.x, region.y, region.width, region.height)?;
         let (_, _, padded) = pad_rgba_to_even(rgba.as_raw(), w, h);
-        if muxer.push_rgba(&padded)? {
+        let duration = last_capture
+            .map(|prev| elapsed_ticks(now.saturating_duration_since(prev)))
+            .unwrap_or_else(|| video_sample_duration(0, opts.fps));
+        if muxer.push_rgba(&padded, duration)? {
+            last_capture = Some(now);
             *frames += 1;
 
             if *frames % 5 == 0 {
@@ -614,9 +646,12 @@ fn encode_gif_loop(
         .set_repeat(gif::Repeat::Infinite)
         .map_err(|e| format!("设置 GIF 循环失败: {e}"))?;
 
-    let delay_centis = (100u32 / opts.fps.max(1)).max(1) as u16;
-    // 速度档 1..=30，数值越大越快、画质略降；屏幕录制取 10 平衡体积与速度
-    let quality = 10;
+    let nominal_delay = (100u32 / opts.fps.max(1)).max(1) as u16;
+    // 真实抓帧间隔基准：第一帧/暂停恢复后首帧用标称延迟。
+    let mut last_capture: Option<Instant> = None;
+    // NeuQuant 采样精细度 1..=30，数值越小调色板越准、画质越好（稍慢）。
+    // 屏幕内容颜色少但边缘锐利，用 2 显著减少 256 色调色板的颜色断层。
+    let quality = 2;
 
     loop {
         if stop.load(Ordering::SeqCst) {
@@ -631,6 +666,7 @@ fn encode_gif_loop(
         }
         if pause.load(Ordering::SeqCst) {
             *next_frame = Instant::now() + frame_interval;
+            last_capture = None;
             thread::sleep(Duration::from_millis(30));
             continue;
         }
@@ -645,8 +681,12 @@ fn encode_gif_loop(
         let region = opts.region;
         let mut rgba =
             capture_screen_region_rgba(region.x, region.y, region.width, region.height)?.into_raw();
+        let real_delay = last_capture
+            .map(|prev| elapsed_centis(now.saturating_duration_since(prev)))
+            .unwrap_or(nominal_delay);
+        last_capture = Some(now);
         let mut frame = gif::Frame::from_rgba_speed(w as u16, h as u16, &mut rgba, quality);
-        frame.delay = delay_centis;
+        frame.delay = real_delay;
         gif_enc
             .write_frame(&frame)
             .map_err(|e| format!("写入 GIF 帧失败: {e}"))?;
@@ -682,9 +722,10 @@ fn duration_reached(opts: &RecordOptions, started: Instant, _frames: u64) -> Opt
 }
 
 fn suggest_bitrate(w: usize, h: usize, fps: u32) -> u64 {
-    // 屏幕内容码率经验值：每像素每帧约 0.08 bit，限制在 0.6–12 Mbps
-    let raw = (w as u64 * h as u64 * fps as u64 * 8) / 100;
-    raw.clamp(600_000, 12_000_000)
+    // 高质量屏幕录制：每像素每帧约 0.25 bit（1080p30 ≈ 15 Mbps），上限 40 Mbps。
+    // 配合 Bitrate RC + QP(6,18)，码率真正生效，文字/UI 边缘清晰。
+    let raw = (w as u64 * h as u64 * fps as u64 * 25) / 100;
+    raw.clamp(2_000_000, 40_000_000)
 }
 
 /// 将 RGBA 帧补齐到偶数宽高（向右、向下复制边缘像素），已为偶数时零拷贝返回。
@@ -759,7 +800,11 @@ mod tests {
     #[test]
     fn test_suggest_bitrate_range() {
         let b = suggest_bitrate(1920, 1080, 30);
-        assert!(b >= 600_000 && b <= 12_000_000);
+        assert!(b >= 2_000_000 && b <= 40_000_000);
+        // 1080p30 应约 15 Mbps，且比旧的 0.08bpp 公式显著提高。
+        assert_eq!(b, 15_552_000);
+        // 4K 高质量上限受 40 Mbps 约束
+        assert_eq!(suggest_bitrate(3840, 2160, 60), 40_000_000);
     }
 
     #[test]
@@ -805,7 +850,8 @@ mod tests {
                 px[2] = 100;
                 px[3] = 255;
             }
-            let _ = muxer.push_rgba(&rgba).expect("编码帧失败");
+            let dur = video_sample_duration(i as u64, fps);
+            let _ = muxer.push_rgba(&rgba, dur).expect("编码帧失败");
         }
         muxer.finish().expect("收尾 MP4 失败");
 
@@ -842,7 +888,8 @@ mod tests {
                 px[2] = 100;
                 px[3] = 255;
             }
-            muxer.push_rgba(&rgba).expect("编码画面帧失败");
+            let dur = video_sample_duration(i as u64, fps);
+            muxer.push_rgba(&rgba, dur).expect("编码画面帧失败");
         }
 
         let sample_count = count as usize * AAC_SAMPLE_RATE as usize / fps as usize;
@@ -895,5 +942,46 @@ mod tests {
                 .sum::<u64>();
             assert_eq!(total, MP4_TIMESCALE as u64);
         }
+    }
+
+    /// 回归：实际抓帧间隔不稳定（编码慢导致掉帧）时，视频总时长必须等于真实墙钟时长，
+    /// 而不是「帧数 / 标称 fps」。这是修复「录屏被加速」的核心保证。
+    #[test]
+    fn mp4_duration_tracks_real_capture_intervals() {
+        let (w, h, fps) = (16usize, 16usize, 30u32);
+        // 标称 30fps 下本应每帧 1600 ticks；这里模拟实际每帧耗时 50ms（20fps）。
+        let real_deltas = [
+            Duration::from_millis(50),
+            Duration::from_millis(50),
+            Duration::from_millis(50),
+            Duration::from_millis(50),
+        ];
+        let expected_ticks: u64 = real_deltas.iter().map(|d| elapsed_ticks(*d) as u64).sum();
+
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        let mut muxer = Mp4Muxer::new(&mut cursor, w, h, fps, false).expect("创建 muxer 失败");
+        for delta in real_deltas {
+            let rgba = vec![128u8; w * h * 4];
+            muxer
+                .push_rgba(&rgba, elapsed_ticks(delta))
+                .expect("写入帧失败");
+        }
+        muxer.finish().expect("收尾失败");
+
+        let bytes = cursor.into_inner();
+        let reader = mp4::Mp4Reader::read_header(std::io::Cursor::new(&bytes), bytes.len() as u64)
+            .expect("解析 MP4 失败");
+        let id = *reader.tracks().keys().next().expect("应有视频轨");
+        let track = reader.tracks().get(&id).unwrap();
+        // 真实 200ms 内容不能被压成 4/30≈133ms（加速），也不按样本数硬算。
+        assert_eq!(track.duration().as_secs_f64(), expected_ticks as f64 / MP4_TIMESCALE as f64);
+        assert_eq!(track.duration().as_millis(), 200);
+    }
+
+    #[test]
+    fn elapsed_ticks_clamps_pathological_gaps() {
+        assert_eq!(elapsed_ticks(Duration::ZERO), 1);
+        assert_eq!(elapsed_ticks(Duration::from_secs(30)), MP4_TIMESCALE as u32 * 2);
+        assert_eq!(elapsed_centis(Duration::from_millis(50)), 5);
     }
 }

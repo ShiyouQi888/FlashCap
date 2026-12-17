@@ -1,6 +1,6 @@
 [package]
 name = "flashcap"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "FlashCap - 极速轻量、专业稳定的桌面截图与轻量录屏工具"
 license-file = "LICENSE"
