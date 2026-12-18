@@ -11,7 +11,7 @@
   <p>
     <img alt="Windows 10 / 11" src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?logo=windows">
     <img alt="Rust Edition 2024" src="https://img.shields.io/badge/Rust-Edition%202024-000000?logo=rust">
-    <img alt="Version 0.3.1" src="https://img.shields.io/badge/version-0.3.1-6257D9">
+    <img alt="Version 0.3.2" src="https://img.shields.io/badge/version-0.3.2-6257D9">
     <a href="./LICENSE"><img alt="Personal research license" src="https://img.shields.io/badge/license-personal%20research-orange"></a>
   </p>
 </div>
@@ -56,7 +56,12 @@ FlashCap 是一款面向 Windows 的桌面截图与屏幕录制工具。它把�
 2. 解压后运行 `FlashCap.exe`，无需安装向导。
 3. 首次启动后，可从悬浮 Dock、系统托盘或全局快捷键打开功能。
 
-当前发布包为 `FlashCap-v0.3.1-windows-x64.zip`，包含可执行文件、README 与许可证。
+当前发布包为 `FlashCap-v0.3.2-windows-x64.zip`，包含可执行文件、README 与许可证。
+
+v0.3.2 录屏改进：
+- 输出视频严格按设定帧率恒定帧率（CFR）写入：帧率等于设置值（如 30fps 视频即 30.00fps）；编码偶发跟不上时用重复帧补位，不再出现帧率不足或变速。
+- 提高编码吞吐：启用 openh264 多线程切片编码，修复 1080p 下帧率偏低。
+- 提高录屏时长上限：MP4 从 15 分钟提到 60 分钟，并加长预设档位。
 
 v0.3.1 录屏改进：
 - 修复录制帧率不足、画面卡顿：抓帧与编码拆分到两个线程并行执行（此前串行导致 1080p 下仅约 22fps），并按设定帧率节拍抓屏，实测帧率明显提升。

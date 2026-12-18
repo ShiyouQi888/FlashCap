@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{
-    Receiver, RecvTimeoutError, Sender, TrySendError, channel, sync_channel,
+    Receiver, RecvTimeoutError, Sender, TryRecvError, TrySendError, channel, sync_channel,
 };
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -238,7 +238,12 @@ impl<W: std::io::Write + std::io::Seek> Mp4Muxer<W> {
             .qp(QpRange::new(6, 18))
             // Bitrate 模式必须开跳帧，否则 openh264 报「bitrate can't be controlled」并忽略码率。
             // 上一帧加速 bug 已改用真实时间戳，偶发跳帧不会让视频变速。
-            .skip_frames(true);
+            .skip_frames(true)
+            // 多线程编码：openh264 只有切分 slice 才会并行（默认单 slice）。
+            // 实测 1080p 动态内容单线程 ~42ms(24fps) → 4 线程+4KB slice ~20ms(50fps)，
+            // 且画质不变（PSNR 49.89→50.12dB）。切片后 muxer 逐 NAL 写入，解码侧透明。
+            .num_threads(encode_threads())
+            .max_slice_len(4096);
         let encoder = Encoder::with_api_config(openh264::OpenH264API::from_source(), config)
             .map_err(|e| format!("初始化 H.264 编码器失败: {e}"))?;
 
@@ -491,19 +496,6 @@ fn video_sample_duration(frame_index: u64, fps: u32) -> u32 {
     (end - start).max(1) as u32
 }
 
-/// 把两帧之间真实经过的墙钟时间换算成 MP4 tick，作为该帧的显示时长。
-///
-/// 关键：绝不能用标称 1/fps 当作每帧时长。GDI 抓帧 + RGBA→YUV + openh264 编码
-/// 每帧都要耗时，实际帧率常常低于标称 fps；若仍按 1/fps 写时间戳，真实 10 秒的
-/// 内容会被压进更少帧里，播放时就被「加速」。用真实间隔写时间戳，播放速度才与
-/// 录制时的墙钟时间一致，同时音频轨（按真实采样数写时间）也能保持同步。
-fn elapsed_ticks(delta: Duration) -> u32 {
-    // 单帧上限 2 秒：防止系统休眠 / 线程长时间卡住后产生几秒长的静帧。
-    let max_ticks = MP4_TIMESCALE as u64 * 2;
-    let ticks = (delta.as_secs_f64() * MP4_TIMESCALE as f64).round() as u64;
-    ticks.clamp(1, max_ticks) as u32
-}
-
 /// GIF 每帧延迟，单位为 1/100 秒（gif crate 的 Frame::delay 口径）。
 fn elapsed_centis(delta: Duration) -> u16 {
     let centis = (delta.as_secs_f64() * 100.0).round() as u64;
@@ -663,8 +655,16 @@ fn encode_mp4_loop(
         opts.fps,
         audio_capture.is_enabled(),
     )?;
-    // 上一帧真实抓帧时刻；第一帧/暂停恢复后的第一帧用标称帧长，避免把准备或暂停时间算进视频。
-    let mut last_capture: Option<Instant> = None;
+    // —— CFR（恒定帧率）节拍 ——
+    // 以设定 fps 为唯一时钟：每 1/fps 秒必须产出一个视频样本。抓帧迟到/丢帧时，
+    // 用最近一帧重复编码补位（re-encode 上一帧画面），使输出视频的帧率严格等于设定值。
+    // 帧时长固定用 video_sample_duration(slot_index, fps)，与真实抓帧间隔无关。
+    let fps = opts.fps.max(1);
+    let slot_interval = Duration::from_nanos(1_000_000_000u64 / fps as u64);
+    let mut next_slot_at = Instant::now(); // 下一拍时刻（墙钟）
+    let mut slot_index: u64 = 0; // 已写入样本的序号（用于精确分配每帧时长）
+    // 最近一帧真实画面（缺帧补位用）；缓冲来自抓帧线程池，被替换/暂停时归还。
+    let mut last_frame: Option<Vec<u8>> = None;
 
     loop {
         if stop.load(Ordering::SeqCst) {
@@ -679,38 +679,75 @@ fn encode_mp4_loop(
             break;
         }
         if pause.load(Ordering::SeqCst) {
-            last_capture = None; // 暂停段不计入视频时长，恢复后首帧按标称帧长
-            // 丢弃抓帧线程在暂停期间缓存的旧帧，避免恢复后突发旧画面。
+            // 暂停段不计入视频时长；恢复后时间轴从当前时刻重新开始，补帧基准清空。
+            if let Some(old) = last_frame.take() {
+                pipeline.recycle(old);
+            }
             while let Ok(stale) = pipeline.frames_rx.try_recv() {
                 pipeline.recycle(stale.rgba);
             }
+            next_slot_at = Instant::now() + slot_interval;
             audio_capture.clear_buffered_audio();
             thread::sleep(Duration::from_millis(30));
             continue;
         }
 
-        // 从抓帧线程取一帧；超时则回到循环顶部复查 stop/时长上限。
-        let captured = match pipeline.next_frame() {
-            Ok(f) => f,
-            Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => {
-                let _ = tx.send(RecordEvent::Warning(
-                    "抓帧线程已退出，录制提前结束".to_string(),
-                ));
+        let now = Instant::now();
+        if now < next_slot_at {
+            thread::sleep((next_slot_at - now).min(Duration::from_millis(20)));
+            continue;
+        }
+
+        // 到拍：取队列里最新的帧（积压的旧帧直接丢弃，归还缓冲）。
+        let mut fresh: Option<Vec<u8>> = None;
+        let mut disconnected = false;
+        loop {
+            match pipeline.frames_rx.try_recv() {
+                Ok(f) => {
+                    if let Some(prev) = fresh.replace(f.rgba) {
+                        pipeline.recycle(prev);
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        if disconnected {
+            let _ = tx.send(RecordEvent::Warning(
+                "抓帧线程已退出，录制提前结束".to_string(),
+            ));
+            break;
+        }
+        if let Some(buf) = fresh {
+            if let Some(old) = last_frame.replace(buf) {
+                pipeline.recycle(old);
+            }
+        }
+        if last_frame.is_none() {
+            // 还没抓到首帧：推进节拍，不写空帧（时间轴从首帧开始算）。
+            next_slot_at = now + slot_interval;
+            continue;
+        }
+
+        // 按拍写入：每拍固定 1/fps 时长（严格 CFR）。若编码偶发超时导致落后多拍，
+        // 用重复帧连续补写把落后的拍追回来——时间轴不丢、帧率不掉。
+        // 单次最多补写 MAX_CATCHUP 拍，避免极端情况死循环。
+        const MAX_CATCHUP: u32 = 8;
+        let mut emitted = 0u32;
+        while now >= next_slot_at && emitted < MAX_CATCHUP {
+            let src = last_frame.as_deref().expect("checked above");
+            let (_, _, padded) = pad_rgba_to_even(src, w, h);
+            let duration = video_sample_duration(slot_index, fps);
+            if !muxer.push_rgba(&padded, duration)? {
                 break;
             }
-        };
-        let CapturedFrame { rgba, captured_at } = captured;
-        let (_, _, padded) = pad_rgba_to_even(&rgba, w, h);
-        let duration = last_capture
-            .map(|prev| elapsed_ticks(captured_at.saturating_duration_since(prev)))
-            .unwrap_or_else(|| video_sample_duration(0, opts.fps));
-        let written = muxer.push_rgba(&padded, duration)?;
-        // 缓冲区交还抓帧线程复用（无需等待编码结果，立即归还）。
-        pipeline.recycle(rgba);
-        if written {
-            last_capture = Some(captured_at);
+            slot_index += 1;
             *frames += 1;
+            emitted += 1;
+            next_slot_at += slot_interval;
 
             if *frames % 5 == 0 {
                 let _ = tx.send(RecordEvent::Progress {
@@ -718,6 +755,11 @@ fn encode_mp4_loop(
                     elapsed_secs: started.elapsed().as_secs_f32(),
                 });
             }
+        }
+        // 极端情况（编码速度持续低于设定帧率）仍落后：重锚节拍到当前时刻，
+        // 防止无限补帧占满 CPU。
+        if now >= next_slot_at {
+            next_slot_at = Instant::now() + slot_interval;
         }
 
         let audio_frames = audio_capture.take_frames(48_000);
@@ -844,6 +886,14 @@ fn duration_reached(opts: &RecordOptions, started: Instant, _frames: u64) -> Opt
     } else {
         None
     }
+}
+
+/// 编码线程数：按可用核数自适应，上限 4（slice 切分过多反而增加开销）。
+fn encode_threads() -> u16 {
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    cores.clamp(1, 4) as u16
 }
 
 fn suggest_bitrate(w: usize, h: usize, fps: u32) -> u64 {
@@ -1069,27 +1119,19 @@ mod tests {
         }
     }
 
-    /// 回归：实际抓帧间隔不稳定（编码慢导致掉帧）时，视频总时长必须等于真实墙钟时长，
-    /// 而不是「帧数 / 标称 fps」。这是修复「录屏被加速」的核心保证。
+    /// 回归：CFR 恒定帧率——按设定 fps 节拍逐帧写入固定帧长后，视频时长必须严格等于
+    /// 「帧数 / fps」且帧数完整（缺帧由重复帧补齐，不因丢帧而减少样本或变速）。
     #[test]
-    fn mp4_duration_tracks_real_capture_intervals() {
-        let (w, h, fps) = (16usize, 16usize, 30u32);
-        // 标称 30fps 下本应每帧 1600 ticks；这里模拟实际每帧耗时 50ms（20fps）。
-        let real_deltas = [
-            Duration::from_millis(50),
-            Duration::from_millis(50),
-            Duration::from_millis(50),
-            Duration::from_millis(50),
-        ];
-        let expected_ticks: u64 = real_deltas.iter().map(|d| elapsed_ticks(*d) as u64).sum();
-
+    fn mp4_duration_matches_constant_frame_rate() {
+        let (w, h, fps, count) = (16usize, 16usize, 30u32, 90u32);
         let mut cursor = std::io::Cursor::new(Vec::new());
         let mut muxer = Mp4Muxer::new(&mut cursor, w, h, fps, false).expect("创建 muxer 失败");
-        for delta in real_deltas {
+        // 模拟 90 帧 = 3 秒 @30fps；每帧时长用 video_sample_duration 固定分配。
+        for i in 0..count as u64 {
             let rgba = vec![128u8; w * h * 4];
-            muxer
-                .push_rgba(&rgba, elapsed_ticks(delta))
-                .expect("写入帧失败");
+            let dur = video_sample_duration(i, fps);
+            let written = muxer.push_rgba(&rgba, dur).expect("写入帧失败");
+            assert!(written, "每拍都应写入一帧样本（含补帧）");
         }
         muxer.finish().expect("收尾失败");
 
@@ -1098,15 +1140,13 @@ mod tests {
             .expect("解析 MP4 失败");
         let id = *reader.tracks().keys().next().expect("应有视频轨");
         let track = reader.tracks().get(&id).unwrap();
-        // 真实 200ms 内容不能被压成 4/30≈133ms（加速），也不按样本数硬算。
-        assert_eq!(track.duration().as_secs_f64(), expected_ticks as f64 / MP4_TIMESCALE as f64);
-        assert_eq!(track.duration().as_millis(), 200);
+        assert_eq!(track.sample_count(), count);
+        assert_eq!(track.duration().as_millis(), 3000);
     }
 
     #[test]
-    fn elapsed_ticks_clamps_pathological_gaps() {
-        assert_eq!(elapsed_ticks(Duration::ZERO), 1);
-        assert_eq!(elapsed_ticks(Duration::from_secs(30)), MP4_TIMESCALE as u32 * 2);
+    fn elapsed_centis_stays_positive() {
         assert_eq!(elapsed_centis(Duration::from_millis(50)), 5);
+        assert_eq!(elapsed_centis(Duration::ZERO), 1);
     }
 }

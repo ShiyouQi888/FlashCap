@@ -558,7 +558,7 @@ fn params_card(ui: &mut Ui, config: &mut AppConfig) {
                     60i32,
                 )
             } else {
-                ("时长上限", "到达上限后自动结束并保存", 30i32, 900i32)
+                ("时长上限", "到达上限后自动结束并保存", 30i32, 3600i32)
             };
             setting_row(ui, label, desc, |ui, control_w| {
                 let raw = if gif {
@@ -606,6 +606,9 @@ fn params_card(ui: &mut Ui, config: &mut AppConfig) {
                             (180, "3 分钟"),
                             (300, "5 分钟"),
                             (600, "10 分钟"),
+                            (900, "15 分钟"),
+                            (1800, "30 分钟"),
+                            (3600, "60 分钟"),
                         ]
                     };
                     let current = secs as u32;
